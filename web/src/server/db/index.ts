@@ -416,8 +416,11 @@ export async function getOverviewMetrics(days: number): Promise<OverviewMetrics>
           AND first_seen_at > now() - (${days} || ' days')::interval) AS truncated,
       (SELECT coalesce(sum(api_calls), 0) FROM ingest_runs
         WHERE kind = 'capture' AND started_at > now() - interval '24 hours') AS api_calls,
-      (SELECT round(avg(api_calls_per_execution), 3) FROM ingest_runs
-        WHERE kind = 'capture' AND api_calls_per_execution IS NOT NULL
+      -- Weighted by executions fetched: link-only runs cost zero, and a plain average of per-run
+      -- ratios would let one single-id Jobs run outweigh a hundred free downloads.
+      (SELECT round(sum(api_calls)::numeric / nullif(sum(executions_discovered), 0), 3)
+        FROM ingest_runs
+        WHERE kind = 'capture' AND executions_discovered > 0
           AND started_at > now() - (${days} || ' days')::interval) AS calls_per_execution,
       (SELECT count(*) FROM window_sessions
         WHERE bot_result_category IN ('Containment', 'Contained')) AS contained
@@ -698,8 +701,11 @@ export interface CaptureRunRow {
   ok: boolean;
   apiCalls: number;
   rateLimited: number;
+  executionsFetched: number;
   executionsRetrieved: number;
   executionsNoHistory: number;
+  /** Retrieved through the event's own link; null for runs recorded before that path existed. */
+  directDownloads: number | null;
   apiCallsPerExecution: number | null;
   error: string | null;
 }
@@ -713,13 +719,16 @@ export async function listCaptureRuns(limit: number): Promise<CaptureRunRow[]> {
     ok: boolean;
     api_calls: number;
     rate_limited: number;
+    executions_discovered: number;
     executions_retrieved: number;
     executions_no_history: number;
+    direct_downloads: string | null;
     api_calls_per_execution: string | null;
     error: string | null;
   }>`
-    SELECT id, kind, started_at, duration_ms, ok, api_calls, rate_limited, executions_retrieved,
-           executions_no_history, api_calls_per_execution, error
+    SELECT id, kind, started_at, duration_ms, ok, api_calls, rate_limited, executions_discovered,
+           executions_retrieved, executions_no_history, detail->>'directDownloads' AS direct_downloads,
+           api_calls_per_execution, error
     FROM ingest_runs
     WHERE kind = 'capture'
     ORDER BY started_at DESC
@@ -733,8 +742,10 @@ export async function listCaptureRuns(limit: number): Promise<CaptureRunRow[]> {
     ok: r.ok,
     apiCalls: r.api_calls,
     rateLimited: r.rate_limited,
+    executionsFetched: r.executions_discovered,
     executionsRetrieved: r.executions_retrieved,
     executionsNoHistory: r.executions_no_history,
+    directDownloads: r.direct_downloads === null ? null : Number(r.direct_downloads),
     apiCallsPerExecution: r.api_calls_per_execution ? Number(r.api_calls_per_execution) : null,
     error: r.error,
   }));

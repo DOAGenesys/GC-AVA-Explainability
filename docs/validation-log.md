@@ -5,7 +5,13 @@ Gate-by-gate record. Every result below was produced by a live probe against
 `api.mypurecloud.de`) into AWS account `123456789012` / `eu-central-1`, and each is reproducible
 with the named script.
 
-**Last updated:** 2026-08-27
+**Last updated:** 2026-12-03
+
+> **Finding 1 is superseded.** Since the Architect release "Add Download URI to Execution History
+> Event", `executionHistoryUri` and `executionHistoryUriTtl` are populated, and the link serves the
+> same bytes as the Jobs export at zero Platform API calls. See
+> [`executionHistoryUri` populated after the platform release](#executionhistoryuri-populated-after-the-platform-release-3-december-2026).
+> The text below is kept as the record of what was true before.
 
 ## The three findings that matter most
 
@@ -40,14 +46,14 @@ number it reports means anything (see "Two measurement defects" below).
 
 | Gate | Status | Notes |
 |---|---|---|
-| 1 - retrieval-route equivalence | **PASS (reframed)** | no signed URI exists; the two Jobs routes are byte-identical |
+| 1 - retrieval-route equivalence | **PASS** | the event's signed URI and the Jobs export are byte-identical (2026-12-03); the two Jobs routes are too |
 | 2 - Jobs `expand` effect | **PASS** | `bots`, `dataActions` change nothing, on 2 executions |
 | 3 - `executionId` accepted by Jobs `ids[]` | **PASS (definitive)** | id taken from a real notification |
 | 4 - `endpoint` semantics | **PASS** | relative API path; a GET creates a Jobs job |
-| 5 - signed URI TTL and expiry | **NOT APPLICABLE** | no signed URI is ever issued |
+| 5 - signed URI TTL and expiry | **PARTIAL** | issued since 2026-12-03 with a 3600 s TTL; behaviour after expiry not yet measured |
 | 6 - download throughput / batching | **PASS** | ceiling is exactly 10 ids/job; batched jobs DO return `downloadUri`, so 0.2 API calls per execution |
 | 7 - EventBridge delivery semantics | **PARTIAL** | 0 duplicates in 17 events; ordering untested |
-| 8 - topic availability and schema | **PASS** | schema declares the URI fields that are never populated |
+| 8 - topic availability and schema | **PASS** | the declared URI fields were unpopulated until the 2026-12-03 re-test, populated since |
 | 9 - identifying AVA-containing flows | **PASS, with a drift caveat** | 59 of 631 flows; the count moved 59 -> 58 -> 59 within one day |
 | 10 - AVA field completeness | **PARTIAL - 6 of 11 scenarios** | across 23 distinct executions; Data Action error now observed with a real 404 |
 | 11 - truncation impact | **PASS** | documented limits do not bind; 1,732-char payloads stored intact |
@@ -1013,7 +1019,9 @@ in 3 sessions, 4 tool calls.
 
 The same apply upgraded the EventBridge collector to inline Jobs retrieval at 10 ids per job
 (SQS batch 5 -> 10) with credentials from Secrets Manager `ava-explain/genesys-oauth`, so
-execution history no longer depends on running `recover_jobs.py` by hand.
+execution history no longer depends on running `recover_jobs.py` by hand. Those credentials have
+since moved to the SSM Parameter Store SecureString `/ava-explain/genesys-oauth`, which is free at
+standard tier.
 
 ## EventBridge-only capture, re-checked against every topic schema, 26 October 2026 - NOT POSSIBLE
 
@@ -1068,15 +1076,50 @@ So an AVA execution that ends cleanly, which is the case where history definitel
 gets no signed URI in its event. The Jobs API remains the only retrieval route, which the collector now
 does inline.
 
+## `executionHistoryUri` populated after the platform release, 3 December 2026
+
+After the Architect release "Add Download URI to Execution History Event", the re-test was repeated
+on the same validation org. A notification channel was subscribed to
+`v2.flows.instances.flow.{id}` for one AVA digital bot flow, and two synthetic sessions were driven
+through the bot-flow sessions API to the flow's own exit. The link was handled only by a helper that
+reported metadata (presence, host, status, size, timing) and never printed it.
+
+| Measured | Result |
+|---|---|
+| `executionHistoryUri` | **present on 2 of 2 events** |
+| `executionHistoryUriTtl` | `3600` (seconds) |
+| Link host | `api-downloads.<region>`, the same download host the Jobs entities use; CloudFront-style `Policy`, `Signature` and `Key-Pair-Id` query parameters |
+| Event latency | about 1 s after the flow exit |
+| Download | HTTP 200 on the first request, **no redirect**, `Content-Encoding: gzip`, `application/json`, about 12 KB, 159-222 ms |
+| Authorization header | not needed; the signature alone is sufficient |
+| CORS | `Access-Control-Allow-Origin` returned, so a browser could fetch it directly |
+| Content | `{"flow": {...}}`, the full history with AVA turns and tool inputs and outputs, **byte-identical** to the bulk Jobs export of the same execution |
+| `GET /api/v2/flows/instances/{id}` | still only a job stub (`id`, `jobState`, `selfUri`), not history |
+
+**Consequences.** The event now carries the history itself, not just a pointer to it:
+
+- An execution whose event carries a usable link costs **zero Platform API calls** to archive,
+  against 0.2 per execution for a full Jobs batch and 2 for a single-id job.
+- Gate 5 becomes applicable again. The TTL is computable from the event; what the link does after
+  it expires has not been measured yet.
+- Both retrieval paths are now link-first with Jobs as the fallback. The web capture route
+  downloads the link server-side only from the signed-in user's regional download host, refuses
+  redirects, caps the size, checks that the document names the same execution and flow, and
+  never logs, displays or stores the link. The collector applies the same host, expiry and
+  execution checks to EventBridge deliveries.
+- The EventBridge path itself was not re-measured in this test; the collector handles the field
+  either way.
+
 ## Remaining work
 
 | Item | Why it is still open |
 |---|---|
 | Deliverable C - purpose-built test AVA | still the largest gap: 5 of 11 scenarios unobserved - Data Action timeout, AVA guardrail block, knowledge lookup, AVA containment, voice - and the real truncation ceiling is unknown; the sweep is ready to record guardrail and knowledge metadata the moment such a session runs |
 | Add a flow-exit check to onboarding | an AVA whose parent flow loops back to `Wait for Input` with no exit action produces no history at all; the turn sweep now records those sessions, but without tool inputs and outputs |
-| Replace the sweep and collector OAuth client with a least-privilege one | `ava-explain/genesys-oauth` currently holds the harness client, which has far more permission than flow listing, Reporting Turns and Jobs need |
+| Replace the sweep and collector OAuth client with a least-privilege one | `/ava-explain/genesys-oauth` currently holds the harness client, which has far more permission than flow listing, Reporting Turns and Jobs need |
 | Seed `RECOVERY_REQUIRED` rows from reconciliation | the manual path now exists (`recover_jobs.py --execution-id`); wiring reconciliation's output into it automatically does not |
 | Establish the rate-limit domain under load | no `inin-ratelimit-*` headers were returned on the endpoints probed, so sustainable throughput is still un-measured |
 | Gate 7 under deliberate fault injection | duplicates and ordering will not appear from volume alone |
+| Signed URI on EventBridge and after expiry | the 2026-12-03 re-test used a WebSocket channel; confirm the field on EventBridge deliveries and record the response once the TTL has passed |
 | Voice AVA coverage | no voice execution captured; `FelixVoiceBotFlow` and `NN Insurance Voice Bot` are candidates |
 | Reconcile against genuine conversation traffic | driven sessions bypass the inbound flow; worth confirming parity |

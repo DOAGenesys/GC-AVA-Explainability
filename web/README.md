@@ -3,8 +3,9 @@
 An event-driven explainability workspace for Genesys Cloud Agentic Virtual Agents.
 
 The application watches completed flow executions in real time, extracts the exact execution
-pointer from each notification, retrieves full execution history through the bulk Jobs API, and
-archives tool-level evidence in Postgres.
+pointer from each notification, downloads the full execution history through the pre-signed link
+the notification carries (falling back to the bulk Jobs API), and archives tool-level evidence in
+Postgres.
 
 ## The capture contract
 
@@ -14,18 +15,27 @@ The application subscribes to one topic only:
 v2.flows.instances.flow.{id}
 ```
 
-Its event body carries the three identifiers the archive needs:
+Its event body carries the three identifiers the archive needs, plus a pre-signed link to the
+execution's full history:
 
 ```json
 {
   "executionId": "5c1550fd-dbb7-5da1-b337-25b42af123d7",
   "flowId": "56155fa0-92cd-574b-b7cf-0fafad91fd2f",
-  "conversationId": "33b6e980-095b-51a7-ae3e-02be439ac4bc"
+  "conversationId": "33b6e980-095b-51a7-ae3e-02be439ac4bc",
+  "executionHistoryUri": "https://api-downloads.<region>/<signed path>",
+  "executionHistoryUriTtl": 3600
 }
 ```
 
-That eliminates `/api/v2/flows/instances/query` entirely. There is no conversation-to-execution
-discovery step and no scheduled polling.
+That eliminates `/api/v2/flows/instances/query` entirely, and, when the link is usable, the Jobs
+API too. There is no conversation-to-execution discovery step and no scheduled polling.
+
+The link is bearer-equivalent until it expires. The browser keeps it in memory only, withholds it
+from every displayed and copied event, and sends it solely to this app's own capture route. The
+server fetches it only from `api-downloads.<region>` of the signed-in user's region, without an
+Authorization header and without following redirects, caps the size, and archives the document
+only if it names the same `executionId` and `flowId`. The link is never logged or persisted.
 
 ## How capture works
 
@@ -34,12 +44,17 @@ discovery step and no scheduled polling.
 3. The server creates one authenticated Notifications channel.
 4. The browser subscribes to one `v2.flows.instances.flow.{id}` topic per selected flow.
 5. Each event is validated and deduplicated by `executionId`.
-6. Pointers collect until either:
-   - ten executions are ready,
-   - the 30-second flush timer expires,
-   - the user chooses **Archive pending now**, or
+6. Executions whose event carries a live link are sent to the server within about a second, up to
+   ten per request, and the server downloads each history through its link.
+7. Executions without a usable link collect until either:
+   - ten of them are ready,
+   - the oldest has waited 30 seconds,
+   - the user chooses **Archive now**, or
    - capture is stopped.
-7. The server submits up to ten execution IDs to `/api/v2/flows/instances/jobs`.
+
+   The server then submits them, up to ten per job, to `/api/v2/flows/instances/jobs`. A link that
+   fails any server-side check or download takes the same Jobs path in the same request.
+
 8. Successful download payloads are parsed and stored in `ava_executions`; tool calls are flattened
    into `ava_tool_calls`.
 
@@ -52,44 +67,54 @@ executions.
 Live channel creation costs one Platform API call. WebSocket events themselves consume no polling
 budget.
 
-Execution history uses the measured Jobs ceiling:
+An execution whose event carries a usable link costs **zero** Platform API calls: the link is
+served from the regional download host, which does not consume the Platform API allowance.
 
-| Batch fill | Platform calls | Calls per execution |
-| ---------- | -------------- | ------------------- |
-| 1          | 2              | 2.0                 |
-| 5          | 2              | 0.4                 |
-| 10         | 2              | **0.2**             |
+Only the Jobs fallback spends API calls, at the measured Jobs ceiling:
+
+| Retrieval                  | Platform calls | Calls per execution |
+| -------------------------- | -------------- | ------------------- |
+| Event link                 | 0              | **0**               |
+| Jobs fallback, batch of 1  | 2              | 2.0                 |
+| Jobs fallback, batch of 5  | 2              | 0.4                 |
+| Jobs fallback, batch of 10 | 2              | 0.2                 |
 
 Ten execution IDs are accepted; eleven receive a hard `422`. The application caps requests at ten
-and retains the existing bisect behavior for a rejected batch. History downloads are served from
-the regional download host and do not consume the Platform API allowance.
+and retains the existing bisect behavior for a rejected batch. Every capture run records how many
+executions came through the event link, how many fell back to Jobs and why, and the weighted calls
+per execution shown on the API budget page.
 
-Before submitting a job, the server skips execution IDs already stored as `ARCHIVED` or
+Before retrieving anything, the server skips execution IDs already stored as `ARCHIVED` or
 `NO_HISTORY`, so duplicate notifications and repeated captures do not spend Genesys API budget.
 
 ## User experience
 
-The Live capture studio provides:
+The interface is deliberately lean: every page has a one-sentence header, actions appear only when
+they apply, and technical detail sits behind a disclosure. Navigation follows the workflow,
+Overview, Live capture, Sessions and Tools, with Coverage and API budget grouped under Health.
 
-- multi-flow paste, known-flow suggestions, and removable flow chips;
-- explicit channel, topic, heartbeat, pending-batch, Jobs and efficiency indicators;
-- automatic and manual batch flush;
-- retry controls for transient Jobs/download failures;
-- an in-product notification with a direct link whenever a captured session becomes ready;
-- copy-by-field, copy-selected-fragment, copy-event and copy-all actions;
-- a navigation guard when unarchived pointers remain in the browser;
-- an in-memory event limit of 500 entries.
+Live capture is two cards:
 
-The dashboard, API budget and capture coverage pages read the resulting archive. The Sessions view
-combines historical analytics rows with event-driven sessions projected from completed Jobs
-results. A Jobs-derived session includes the flow exit, nested AVA conversation and tool evidence;
-channel and bot-session analytics classifications remain unknown because they are not part of
-execution history.
+- **Flows to capture**: a known-flow picker with "Add all", a paste box for flow IDs, removable flow
+  chips, the connection status and a single Start or Stop button;
+- **Executions**: archived, no-history, pending and API-call counts, a notification with a direct
+  link whenever a captured session becomes ready, and one row per event with its flow, status and
+  an "Open session" link. Each row's details hold copyable IDs and the event JSON.
 
-Every Notifications + Jobs page includes a compact **Genesys Cloud assets** lineage panel. It
-documents only the underlying Genesys channel, notification topic, asynchronous Jobs operation,
-per-execution result, and regional trace download relevant to that section, plus how those assets
-connect.
+"Retry failed" and "Archive now" appear only when something failed or is waiting for a Jobs batch.
+The page also keeps a navigation guard while unarchived pointers remain in the browser, and an
+in-memory event limit of 500 entries.
+
+The overview, API budget and capture coverage pages read the resulting archive. The overview shows a
+three-step getting-started strip until the archive has its first trace. The Sessions view combines
+historical analytics rows with event-driven sessions projected from captured execution histories;
+the flow name opens the session. A captured session includes the flow exit, nested AVA conversation
+and tool evidence; channel and bot-session analytics classifications remain unknown because they
+are not part of execution history.
+
+Every page carries a one-row **Genesys Cloud assets** disclosure that names the Genesys channel,
+notification topic, event history link, Jobs fallback and reporting turns relevant to that section.
+Expanding it explains how those assets connect, with their API references.
 
 ## Important coverage boundary
 
@@ -101,8 +126,8 @@ execution in the org.
 Genesys only emits retrievable execution history for executions that terminate and are retained.
 An explicit Jobs `404` is stored as `NO_HISTORY` and never retried. Other failures remain retryable.
 
-For an always-on production collector, use the same event-pointer and ten-ID Jobs batching contract
-behind a durable transport such as EventBridge. The browser implementation intentionally optimizes
+For an always-on production collector, use the same link-first contract, with ten-ID Jobs batching
+as the fallback, behind a durable transport such as EventBridge. The browser implementation intentionally optimizes
 interactive investigation rather than claiming background durability.
 
 ## Server-side turn sweep
@@ -129,11 +154,15 @@ the sweep's per-flow health. Without the three `AVA_TURNS_*` variables the app r
 
 - Genesys access and refresh tokens remain in an AES-256-GCM encrypted HttpOnly cookie.
 - The browser receives only the opaque Genesys WebSocket `connectUri`.
-- Channel creation and Jobs capture routes require a signed app session and same-origin CSRF token.
+- Channel creation and capture routes require a signed app session and same-origin CSRF token.
 - All Genesys operations run as the signed-in user; there is no stored client-credentials identity.
+- Sign-in accepts only Genesys Cloud region domains. The token exchange, profile lookup and history
+  downloads go to hosts derived from that region, so an arbitrary domain cannot mint a session or
+  supply traces.
 - The CSP permits only the regional Genesys streaming host families in addition to same-origin
   connections.
-- Event payloads are not logged. Channel URIs and OAuth tokens are never persisted.
+- Event payloads are not logged. Channel URIs and ids, event history links and OAuth tokens are
+  never logged or persisted, and history links are withheld from displayed and copied events.
 
 The signed-in user needs permission to create notification subscriptions and view Architect flow
 instances for the selected divisions.
@@ -181,11 +210,12 @@ npm run build
 src/app/(app)/live/page.tsx             Capture page
 src/components/notification-stream.tsx  Multi-flow WebSocket, queue and capture UX
 src/components/technical-assets.tsx     Per-section capture lineage
-src/lib/notification-events.ts          Topic construction and event-pointer validation
+src/lib/notification-events.ts          Topic construction, event-pointer and history-link handling
 src/app/api/notifications/channel/      Authenticated channel creation
-src/app/api/capture/executions/         Authenticated Jobs batch endpoint
+src/app/api/capture/executions/         Authenticated capture endpoint (event link, then Jobs)
 src/server/capture/                      Deduplication, retrieval and persistence
-src/server/genesys/ava.ts               Jobs API and execution trace parser
+src/server/genesys/history-link.ts      Event history link checks and verified download
+src/server/genesys/ava.ts               Jobs API fallback and execution trace parser
 src/server/db/index.ts                   Archive writes, capture metrics and reads
 src/server/db/schema.sql                 Postgres schema
 src/server/turns/store.ts                Turn sweep reader (DynamoDB via Vercel OIDC)
@@ -196,5 +226,6 @@ src/components/turn-evidence.tsx         Conversation view built from reporting 
 ## Verification
 
 `npm run check` runs formatting, strict lint, TypeScript and the Vitest suite. The tests include the
-real flow-instance notification contract, multi-flow topic building, pointer validation, ten-ID
-capture limits, deduplication and trace parsing.
+real flow-instance notification contract, multi-flow topic building, pointer validation, history
+link extraction and redaction, the link host and document checks, the zero-call link path and its
+Jobs fallback, ten-ID capture limits, deduplication and trace parsing.

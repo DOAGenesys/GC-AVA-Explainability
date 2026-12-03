@@ -3,9 +3,15 @@ import {
   buildNotificationTopics,
   eventHighlights,
   extractExecutionPointer,
+  extractHistoryLink,
+  isHistoryLinkLive,
   normalizeNotification,
   parseFlowIds,
+  redactHistoryLinks,
 } from '@/lib/notification-events';
+
+const FAKE_HISTORY_URI =
+  'https://api-downloads.mypurecloud.de/fake/history.json?Signature=placeholder';
 
 const FLOW_ID = '56155fa0-92cd-574b-b7cf-0fafad91fd2f';
 const SECOND_FLOW_ID = '85fda89f-b22d-56df-90ae-9d49722751a0';
@@ -96,5 +102,54 @@ describe('flow-instance payload helpers', () => {
       { key: 'flowExitReason', value: 'DISCONNECT' },
       { key: 'executionItemsTruncated', value: 'false' },
     ]);
+  });
+});
+
+describe('event history link', () => {
+  const receivedAt = Date.UTC(2026, 11, 3, 12, 0, 0);
+  const body = {
+    executionId: EXECUTION_ID,
+    conversationId: CONVERSATION_ID,
+    flowId: FLOW_ID,
+    executionHistoryUri: FAKE_HISTORY_URI,
+    executionHistoryUriTtl: 3600,
+  };
+
+  it('reads the link and expires it a minute before its TTL runs out', () => {
+    const link = extractHistoryLink(body, receivedAt);
+    expect(link).toEqual({ uri: FAKE_HISTORY_URI, expiresAtMs: receivedAt + 3_540_000 });
+    expect(isHistoryLinkLive(link ?? undefined, receivedAt + 3_539_999)).toBe(true);
+    expect(isHistoryLinkLive(link ?? undefined, receivedAt + 3_540_000)).toBe(false);
+  });
+
+  it('assumes a short life when the TTL is missing', () => {
+    const link = extractHistoryLink({ ...body, executionHistoryUriTtl: undefined }, receivedAt);
+    expect(link?.expiresAtMs).toBe(receivedAt + 540_000);
+  });
+
+  it('ignores absent, non-https and oversized links', () => {
+    expect(extractHistoryLink({ ...body, executionHistoryUri: undefined }, receivedAt)).toBeNull();
+    expect(
+      extractHistoryLink({ ...body, executionHistoryUri: 'http://example.test/x' }, receivedAt),
+    ).toBeNull();
+    expect(
+      extractHistoryLink(
+        { ...body, executionHistoryUri: `https://x.test/${'a'.repeat(5000)}` },
+        receivedAt,
+      ),
+    ).toBeNull();
+  });
+
+  it('withholds the link at any depth so displayed and copied events cannot leak it', () => {
+    const envelope = {
+      detail: { topicName: `v2.flows.instances.flow.${FLOW_ID}`, eventBody: body },
+    };
+    const shown = redactHistoryLinks(envelope);
+    expect(JSON.stringify(shown)).not.toContain(FAKE_HISTORY_URI);
+    expect(normalizeNotification(shown).body).toMatchObject({
+      executionId: EXECUTION_ID,
+      executionHistoryUriTtl: 3600,
+    });
+    expect(JSON.stringify(envelope)).toContain(FAKE_HISTORY_URI);
   });
 });

@@ -4,6 +4,7 @@ import {
   __resetConfigCache,
   getReadiness,
   getServerConfig,
+  isGenesysApiHost,
   normalizeRegionHost,
 } from '@/server/config';
 
@@ -30,6 +31,28 @@ describe('normalizeRegionHost', () => {
     for (const bad of [undefined, '', '   ', 'not-a-domain', 'mypurecloud.de/extra', 'https://']) {
       expect(normalizeRegionHost(bad)).toBeNull();
     }
+  });
+
+  it('rejects domains that are not Genesys Cloud regions, since sign-in trusts them', () => {
+    for (const bad of [
+      'example.com',
+      'login.example.com',
+      'https://api.attacker.test',
+      'mypurecloud.de.attacker.test',
+      'evilmypurecloud.de',
+    ]) {
+      expect(normalizeRegionHost(bad)).toBeNull();
+    }
+    expect(normalizeRegionHost('usw2.pure.cloud')).toBe('api.usw2.pure.cloud');
+  });
+});
+
+describe('isGenesysApiHost', () => {
+  it('accepts only the api host of a listed region', () => {
+    expect(isGenesysApiHost('api.mypurecloud.de')).toBe(true);
+    expect(isGenesysApiHost('mypurecloud.de')).toBe(false);
+    expect(isGenesysApiHost('api.example.com')).toBe(false);
+    expect(isGenesysApiHost('api-downloads.mypurecloud.de')).toBe(false);
   });
 });
 

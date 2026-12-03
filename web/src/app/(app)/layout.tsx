@@ -33,15 +33,12 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         </Link>
 
         <nav className="nav" aria-label="Primary navigation">
-          <span className="nav-label">Overview</span>
-          <NavLink href="/">Dashboard</NavLink>
-          <NavLink href="/tools">Tool performance</NavLink>
-
-          <span className="nav-label">Explainability</span>
-          <NavLink href="/sessions">Sessions</NavLink>
+          <NavLink href="/">Overview</NavLink>
           <NavLink href="/live">Live capture</NavLink>
+          <NavLink href="/sessions">Sessions</NavLink>
+          <NavLink href="/tools">Tools</NavLink>
 
-          <span className="nav-label">Assurance</span>
+          <span className="nav-label">Health</span>
           <NavLink href="/coverage">Coverage</NavLink>
           <NavLink href="/budget">API budget</NavLink>
         </nav>

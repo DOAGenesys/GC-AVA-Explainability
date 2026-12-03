@@ -8,7 +8,7 @@ export function PageHeader({
   backHref,
   backLabel,
 }: {
-  eyebrow: string;
+  eyebrow?: string;
   title: string;
   description?: React.ReactNode;
   action?: React.ReactNode;
@@ -24,7 +24,7 @@ export function PageHeader({
             {backLabel ?? 'Back'}
           </Link>
         ) : null}
-        <span className="page-eyebrow">{eyebrow}</span>
+        {eyebrow ? <span className="page-eyebrow">{eyebrow}</span> : null}
         <h1>{title}</h1>
         {description ? <div className="page-description">{description}</div> : null}
       </div>

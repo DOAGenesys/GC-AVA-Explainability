@@ -57,7 +57,6 @@ function TurnOnlySession({ session }: { session: TurnSession }) {
   return (
     <>
       <PageHeader
-        eyebrow="Session explainability"
         title={session.flowName ?? 'AVA session'}
         backHref="/sessions"
         backLabel="All sessions"
@@ -75,11 +74,6 @@ function TurnOnlySession({ session }: { session: TurnSession }) {
               name: 'AVA identity',
               role: 'The agent that handled each turn, with its published version, as Genesys recorded it at the time of the turn.',
               reference: 'askAction.agentDetails',
-            },
-            {
-              name: 'Tool-call metadata',
-              role: 'Name, type, status, latency, origin, and target for each tool the AVA called during a turn.',
-              reference: 'reportingturns · toolCalls[]',
             },
           ]}
         />
@@ -116,19 +110,17 @@ function TurnOnlySession({ session }: { session: TurnSession }) {
           </div>
         </section>
 
-        <div className="callout">
-          <strong>Turn metadata, not a full trace</strong>
-          Reporting turns prove which tools the AVA called, in which turn, and how each call ended.
-          The inputs the AVA chose and the outputs it received are only in execution history, which
-          Genesys does not keep for a session that never reaches its flow&apos;s exit.
-        </div>
-
         <Card
           title="Conversation"
           subtitle="Customer input, tool calls, and AVA prompts, in turn order"
           action={<Pill tone="info">Turn metadata</Pill>}
         >
           <TurnEvidenceView session={session} />
+          <div className="timeline-footnote">
+            <strong>Why tool inputs and outputs are missing:</strong> they exist only in execution
+            history, which Genesys does not keep for a session that never reaches its flow&apos;s
+            exit. The turns above still show every tool call and how it ended.
+          </div>
         </Card>
       </div>
     </>
@@ -165,7 +157,6 @@ export default async function SessionPage({ params }: { params: Promise<{ sessio
   return (
     <>
       <PageHeader
-        eyebrow="Session explainability"
         title={session.flowName ?? 'AVA session'}
         backHref="/sessions"
         backLabel="All sessions"
@@ -178,28 +169,23 @@ export default async function SessionPage({ params }: { params: Promise<{ sessio
         <TechnicalAssets
           summary={
             trace
-              ? 'The flow notification identified this execution; its completed Jobs result supplied the detailed history shown below.'
+              ? 'The flow notification identified this execution; the history downloaded through its event link or the Jobs fallback supplied the detailed trace shown below.'
               : turnSession
-                ? 'Genesys did not return a downloadable Jobs history for this session, so its conversation and tool calls come from the bot flow’s reporting turns.'
-                : 'The flow notification identified this execution, but Genesys did not return a downloadable Jobs history for it.'
+                ? 'Genesys did not return a downloadable execution history for this session, so its conversation and tool calls come from the bot flow’s reporting turns.'
+                : 'The flow notification identified this execution, but Genesys did not return a downloadable execution history for it.'
           }
           assets={[
             {
               name: 'Notification pointer',
-              role: 'Binds executionId, flowId, and conversationId at the moment the flow-instance event is emitted.',
-              reference: 'v2.flows.instances.flow.{id}',
+              role: 'Binds executionId, flowId and conversationId when the flow-instance event is emitted, together with a pre-signed history link.',
+              reference: 'v2.flows.instances.flow.{id} · executionHistoryUri',
             },
             {
-              name: 'Execution-history job',
+              name: 'Execution history',
               role: trace
-                ? 'The execution ID was submitted in a job of up to 10 IDs; its successful result returned a pre-signed downloadUri.'
-                : 'The individual job result explains why no downloadable history is available.',
-              reference: 'POST /api/v2/flows/instances/jobs · GET …/jobs/{jobId}',
-            },
-            {
-              name: 'Downloaded history',
-              role: 'Contains the ordered flow states, waits, transitions, nested AVA messages, data-action inputs and outputs, exit reason, and truncation flag.',
-              reference: 'job result entity → downloadUri',
+                ? 'Downloaded through the event link and verified against this execution, or, without a usable link, through a Jobs request of up to 10 IDs. It holds the flow states, AVA messages, data-action inputs and outputs, exit reason and truncation flag.'
+                : 'The individual Jobs result explains why no downloadable history is available.',
+              reference: 'executionHistoryUri · POST /api/v2/flows/instances/jobs',
             },
             ...(turnSession ? [TURNS_ASSET] : []),
           ]}
@@ -247,15 +233,6 @@ export default async function SessionPage({ params }: { params: Promise<{ sessio
             </small>
           </div>
         </section>
-
-        {session.botResultCategory === 'Execution capture' ? (
-          <div className="callout">
-            <strong>Session created from Jobs execution history</strong>
-            The flow exit, AVA conversation and tool evidence below come from the archived trace.
-            Bot-session analytics fields such as channel and analytics outcome category are not part
-            of a Jobs response and are therefore left unknown rather than inferred.
-          </div>
-        ) : null}
 
         {turnConversation ? (
           <Card

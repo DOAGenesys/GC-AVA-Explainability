@@ -11,6 +11,8 @@ import {
 const EXECUTION_ID = 'e56de3cf-1e40-5b6b-aad3-4a6b2b575c7f';
 const FLOW_ID = '56155fa0-92cd-574b-b7cf-0fafad91fd2f';
 const CONVERSATION_ID = '7a4d8e6d-53de-5891-a916-78f31c24729d';
+const FAKE_HISTORY_URI =
+  'https://api-downloads.mypurecloud.de/fake/history.json?Signature=placeholder';
 
 function validTriple(overrides: Partial<Record<string, string>> = {}) {
   return {
@@ -44,6 +46,26 @@ describe('validateCaptureTriple', () => {
     const parsed = validateCaptureTriple(validTriple({ flowId: 'not-a-uuid' }));
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) expect(parsed.error).toContain('flowId');
+  });
+
+  it('carries the event history link and its expiry', () => {
+    const parsed = validateCaptureTriple({
+      ...validTriple(),
+      historyUri: FAKE_HISTORY_URI,
+      historyUriExpiresAtMs: 1_800_000_000_000,
+    });
+    expect(parsed.ok && parsed.triple).toMatchObject({
+      historyUri: FAKE_HISTORY_URI,
+      historyUriExpiresAtMs: 1_800_000_000_000,
+    });
+  });
+
+  it('drops a malformed link instead of failing the batch, leaving the Jobs fallback', () => {
+    for (const historyUri of ['http://example.test/x', 42, `https://x.test/${'a'.repeat(5000)}`]) {
+      const parsed = validateCaptureTriple({ ...validTriple(), historyUri });
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) expect(parsed.triple.historyUri).toBeUndefined();
+    }
   });
 });
 
@@ -87,6 +109,13 @@ describe('dedupeCaptureTriples', () => {
     expect(unique).toHaveLength(2);
     expect(unique[0]?.flowId).toBe(first.flowId);
     expect(duplicateExecutionIds).toEqual([EXECUTION_ID]);
+  });
+
+  it('keeps a history link that only the duplicate carried', () => {
+    const withLink = { ...validTriple(), historyUri: FAKE_HISTORY_URI };
+    const { unique } = dedupeCaptureTriples([validTriple(), withLink]);
+    expect(unique).toHaveLength(1);
+    expect(unique[0]?.historyUri).toBe(FAKE_HISTORY_URI);
   });
 });
 

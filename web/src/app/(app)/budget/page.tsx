@@ -10,9 +10,10 @@ export const dynamic = 'force-dynamic';
 /**
  * API budget and capture health.
  *
- * This page exists because the design rests on a measured number - ten execution ids per job, two
- * API calls per job, so 0.2 calls per execution - and a number nobody watches is a number that
- * quietly stops being true. Every capture batch records its own call count.
+ * This page exists because the design rests on measured numbers - zero calls for an execution whose
+ * completion event carried a history link, and two calls per Jobs batch of ten (0.2 per execution)
+ * for the rest - and a number nobody watches is a number that quietly stops being true. Every
+ * capture batch records its own call count.
  */
 export default async function BudgetPage() {
   const runs = await listCaptureRuns(120);
@@ -23,14 +24,15 @@ export default async function BudgetPage() {
   const now = Date.now();
   const last24h = runs.filter((r) => now - Date.parse(r.startedAt) < 86_400_000);
   const calls24h = last24h.reduce((sum, r) => sum + r.apiCalls, 0);
-  const retrieved24h = last24h.reduce((sum, r) => sum + r.executionsRetrieved, 0);
+  const direct24h = last24h.reduce((sum, r) => sum + (r.directDownloads ?? 0), 0);
+  const fetched24h = last24h.reduce((sum, r) => sum + r.executionsFetched, 0);
   const rateLimited24h = last24h.reduce((sum, r) => sum + r.rateLimited, 0);
-  const failures = runs.filter((r) => !r.ok).length;
+  const failures24h = last24h.filter((r) => !r.ok).length;
+  const problems24h = failures24h + rateLimited24h;
 
-  const ratios = runs
-    .map((r) => r.apiCallsPerExecution)
-    .filter((v): v is number => v != null && v > 0);
-  const meanRatio = ratios.length > 0 ? ratios.reduce((a, b) => a + b, 0) / ratios.length : null;
+  const fetchedTotal = runs.reduce((sum, r) => sum + r.executionsFetched, 0);
+  const meanRatio =
+    fetchedTotal > 0 ? runs.reduce((sum, r) => sum + r.apiCalls, 0) / fetchedTotal : null;
 
   const series = [...runs]
     .filter((r) => r.kind === 'capture')
@@ -48,35 +50,28 @@ export default async function BudgetPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Assurance"
         title="API budget"
-        description={
-          <>
-            Capture cost, measured continuously. Content downloads are excluded on purpose: job
-            payloads are served from the region&apos;s download host rather than the Platform API,
-            so the bytes do not consume the API allowance. Only the calls counted here do.
-          </>
-        }
+        description="Platform API calls spent on capture. Executions archived through their event link cost none, and trace downloads never count against the API allowance."
       />
 
       <div className="stack">
         <TechnicalAssets
-          summary="The capture path spends Platform API calls on one channel creation and asynchronous Jobs submit/poll requests; topic events and trace downloads are outside that count."
+          summary="The capture path spends Platform API calls on one channel creation per capture and, only for events without a usable history link, asynchronous Jobs submit/poll requests. Topic events and trace downloads are outside that count."
           assets={[
             {
               name: 'Channel creation',
-              role: 'This is one individual Platform API request. Topic subscriptions are then sent over its WebSocket, and incoming events do not add API calls.',
+              role: 'One API request per capture. Topic subscriptions then travel over its WebSocket, and incoming events add no API calls.',
               reference: 'POST /api/v2/notifications/channels',
             },
             {
-              name: 'Bulk Jobs calls',
-              role: 'One submit carries up to 10 execution IDs. The same job is polled until complete, so a full batch starts at 0.2 Platform calls per execution with one poll.',
-              reference: 'POST /api/v2/flows/instances/jobs · GET …/jobs/{jobId}',
+              name: 'Event history link',
+              role: 'Each completion event carries a pre-signed link, valid for executionHistoryUriTtl seconds (3600 observed). The server downloads it from the signed-in region’s download host and verifies the execution and flow IDs, at zero API calls.',
+              reference: 'v2.flows.instances.flow.{id} · executionHistoryUri',
             },
             {
-              name: 'Individual trace downloads',
-              role: 'Each successful job entity provides its own pre-signed downloadUri. Those regional-host requests do not consume the Platform API allowance.',
-              reference: 'api-downloads.{region}',
+              name: 'Jobs fallback',
+              role: 'Only for events without a usable link. One submit carries up to 10 execution IDs and is polled until complete, so a full batch costs 0.2 calls per execution. Its downloads also come from the download host.',
+              reference: 'POST /api/v2/flows/instances/jobs · GET …/jobs/{jobId}',
             },
           ]}
         />
@@ -85,39 +80,32 @@ export default async function BudgetPage() {
           <Kpi
             label="API calls, 24h"
             value={calls24h.toLocaleString()}
-            note={`${last24h.length} capture batches`}
+            note={`${last24h.length} capture ${last24h.length === 1 ? 'batch' : 'batches'}`}
           />
           <Kpi
-            label="Executions retrieved, 24h"
-            value={retrieved24h.toLocaleString()}
-            note="Full traces archived"
-          />
-          <Kpi
-            label="Mean calls / execution"
-            value={meanRatio?.toFixed(3) ?? '—'}
-            note="0.2 at a full batch of ten"
+            label="Calls per execution"
+            value={meanRatio?.toFixed(2) ?? '—'}
+            note="0 via event link · 0.2 per full Jobs batch"
             accent={meanRatio != null && meanRatio > 0.5}
           />
           <Kpi
-            label="Rate limited, 24h"
-            value={rateLimited24h.toLocaleString()}
-            note="429 responses honoured with Retry-After"
-            accent={rateLimited24h > 0}
+            label="Via event link, 24h"
+            value={fetched24h > 0 ? `${Math.round((direct24h / fetched24h) * 100)}%` : '—'}
+            note={`${direct24h.toLocaleString()} of ${fetched24h.toLocaleString()} executions`}
           />
           <Kpi
-            label="Failed passes"
-            value={failures.toLocaleString()}
-            note="Of the last 120 runs"
-            accent={failures > 0}
+            label="Problems, 24h"
+            value={problems24h.toLocaleString()}
+            note={`${failures24h.toLocaleString()} failed runs · ${rateLimited24h.toLocaleString()} rate limited`}
+            accent={problems24h > 0}
           />
         </div>
 
         {meanRatio != null && meanRatio > 0.5 ? (
           <div className="callout alert">
-            <strong>Cost per execution is above the batched floor.</strong>A job costs the same two
-            calls whether it carries one execution id or ten, so a ratio near 2.0 means batches are
-            running nearly empty. Leave capture running across more flows, or allow the 30-second
-            buffer to collect more execution events before using Archive pending now.
+            <strong>Executions are reaching the Jobs fallback.</strong> A job costs the same two
+            calls for one execution or ten. Check the capture logs for why events arrived without a
+            usable history link.
           </div>
         ) : null}
 
@@ -136,7 +124,6 @@ export default async function BudgetPage() {
                 <thead>
                   <tr>
                     <th scope="col">Started</th>
-                    <th scope="col">Mode</th>
                     <th scope="col">Status</th>
                     <th scope="col" className="num">
                       Duration
@@ -146,6 +133,9 @@ export default async function BudgetPage() {
                     </th>
                     <th scope="col" className="num">
                       Retrieved
+                    </th>
+                    <th scope="col" className="num">
+                      Via link
                     </th>
                     <th scope="col" className="num">
                       No history
@@ -159,7 +149,6 @@ export default async function BudgetPage() {
                   {runs.slice(0, 60).map((run) => (
                     <tr key={run.id}>
                       <td>{formatDateTime(run.startedAt)}</td>
-                      <td>{run.kind}</td>
                       <td>
                         {run.ok ? (
                           <Pill tone="good">OK</Pill>
@@ -170,6 +159,7 @@ export default async function BudgetPage() {
                       <td className="num">{formatMs(run.durationMs)}</td>
                       <td className="num">{run.apiCalls}</td>
                       <td className="num">{run.executionsRetrieved || '—'}</td>
+                      <td className="num">{run.directDownloads ?? '—'}</td>
                       <td className="num">{run.executionsNoHistory || '—'}</td>
                       <td className="num">{run.apiCallsPerExecution?.toFixed(3) ?? '—'}</td>
                     </tr>
@@ -179,7 +169,7 @@ export default async function BudgetPage() {
             </DataTable>
           ) : (
             <Empty title="No capture has run yet">
-              Open Live capture, choose at least one flow, and complete an execution.
+              Start a live capture and complete one of its flows.
             </Empty>
           )}
         </Card>

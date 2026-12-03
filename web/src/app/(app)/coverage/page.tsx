@@ -41,25 +41,13 @@ export default async function CoveragePage() {
   return (
     <>
       <PageHeader
-        eyebrow="Assurance"
         title="Capture coverage"
-        description={
-          <>
-            Retrieval outcomes for executions observed while Live capture was active, alongside the
-            server-side turn sweep, which records every AVA session Genesys reports whether or not a
-            browser was listening.
-          </>
-        }
-        action={
-          <Link className="btn-link-secondary" href="/live">
-            Open live capture
-          </Link>
-        }
+        description={`What happened to every execution seen while a live capture was open in the last ${WINDOW_DAYS} days, and what the hourly turn sweep recorded without a browser.`}
       />
 
       <div className="stack">
         <TechnicalAssets
-          summary="Coverage compares flow-instance events received through active notification topics with the individual outcomes returned by the bulk Jobs API, and with the bot flow reporting turns persisted by the hourly sweep."
+          summary="Coverage compares flow-instance events received through active notification topics with the individual retrieval outcomes (event history link, or the bulk Jobs fallback), and with the bot flow reporting turns persisted by the hourly sweep."
           assets={[
             {
               name: 'Notification scope',
@@ -67,14 +55,9 @@ export default async function CoveragePage() {
               reference: 'POST /api/v2/notifications/channels · v2.flows.instances.flow.{id}',
             },
             {
-              name: 'Bulk Jobs outcomes',
-              role: 'One asynchronous job handles up to 10 observed IDs and returns a separate success, failure, statusCode, and downloadUri for each execution.',
-              reference: 'POST /api/v2/flows/instances/jobs · GET …/jobs/{jobId}',
-            },
-            {
               name: 'History availability',
-              role: 'A successful download is a full trace; 404 is NO_HISTORY; transport or job failures remain retryable; the payload itself declares truncation.',
-              reference: 'job result + downloaded execution history',
+              role: 'A downloaded history, through the event link or a Jobs result, is a full trace; a Jobs 404 is no history; transport or job failures stay retryable; the payload itself declares truncation.',
+              reference: 'executionHistoryUri · POST /api/v2/flows/instances/jobs',
             },
             {
               name: 'Bot flow reporting turns',
@@ -89,43 +72,90 @@ export default async function CoveragePage() {
           <Kpi
             label="Executions observed"
             value={report.observed.toLocaleString()}
-            note={`Last ${WINDOW_DAYS} days`}
+            note="While a capture was open"
           />
           <Kpi
-            label="Archive rate"
+            label="Archived"
             value={formatPercent(archiveRate)}
-            note={`${report.archived.toLocaleString()} full traces`}
+            note={
+              report.truncated > 0
+                ? `${report.archived.toLocaleString()} full traces · ${report.truncated.toLocaleString()} truncated`
+                : `${report.archived.toLocaleString()} full traces`
+            }
           />
           <Kpi
             label="No history"
             value={report.noHistory.toLocaleString()}
-            note="Confirmed by Genesys 404"
+            note="Genesys kept no trace"
           />
           <Kpi
-            label="Retryable failures"
+            label="Needs retry"
             value={report.failed.toLocaleString()}
-            note="Jobs or download failures"
+            note="Failed downloads"
             accent={report.failed > 0}
           />
-          <Kpi
-            label="Truncated traces"
-            value={report.truncated.toLocaleString()}
-            note="Marked by Genesys"
-            accent={report.truncated > 0}
-          />
         </div>
 
-        <div className="callout">
-          <strong>What “coverage” means here</strong>
-          WebSocket topics require explicit flow IDs and remain active only while the capture page
-          is open. The observed count is therefore a measured capture population, not an estimate of
-          all org executions. The turn sweep below is the server-side complement: it does not depend
-          on a browser, and it sees sessions that produce no execution history at all.
-        </div>
+        <Card title="Capture by flow">
+          {report.byFlow.length > 0 ? (
+            <DataTable label="Capture coverage by flow">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Flow</th>
+                    <th scope="col" className="num">
+                      Observed
+                    </th>
+                    <th scope="col" className="num">
+                      Archived
+                    </th>
+                    <th scope="col" className="num">
+                      No history
+                    </th>
+                    <th scope="col" className="num">
+                      Failed
+                    </th>
+                    <th scope="col">Health</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.byFlow.map((flow) => (
+                    <tr key={flow.flowId}>
+                      <td>
+                        <strong>{flow.flowName ?? 'Unnamed flow'}</strong>
+                        <br />
+                        <ShortId id={flow.flowId} />
+                      </td>
+                      <td className="num">{flow.observed}</td>
+                      <td className="num">{flow.archived}</td>
+                      <td className="num">{flow.noHistory || '—'}</td>
+                      <td className="num">{flow.failed || '—'}</td>
+                      <td>
+                        {flow.failed > 0 ? (
+                          <Pill tone="bad">Needs retry</Pill>
+                        ) : flow.archived > 0 ? (
+                          <Pill tone="good">Healthy</Pill>
+                        ) : (
+                          <Pill tone="warn">No archive</Pill>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </DataTable>
+          ) : (
+            <Empty title="No executions observed yet">
+              <span>
+                <Link href="/live">Start a live capture</Link> and complete one of its flows.
+              </span>
+            </Empty>
+          )}
+        </Card>
 
         <Card
-          title="Server-side turn sweep"
-          subtitle={`Sessions recorded by reporting turns, last ${WINDOW_DAYS} days`}
+          title="Hourly turn sweep"
+          subtitle="Every AVA session Genesys reports, captured or not"
         >
           {sweep.state === 'ready' ? (
             <>
@@ -142,24 +172,13 @@ export default async function CoveragePage() {
                   accent={sweep.summary.withoutTrace > 0}
                 />
                 <Kpi
-                  label="AVA tool calls"
-                  value={sweep.summary.toolCalls.toLocaleString()}
-                  note={`${sweep.summary.toolFailures.toLocaleString()} not successful`}
-                  accent={sweep.summary.toolFailures > 0}
-                />
-                <Kpi
-                  label="Flows swept"
-                  value={sweep.summary.flows.toLocaleString()}
-                  note={
-                    sweep.summary.lastRunAt
-                      ? `Last run ${formatDateTime(sweep.summary.lastRunAt)}`
-                      : 'No run yet'
-                  }
-                />
-                <Kpi
                   label="Flows needing attention"
                   value={sweep.summary.flowsWithIssues.toLocaleString()}
-                  note="Errors or incomplete reads"
+                  note={
+                    sweep.summary.lastRunAt
+                      ? `Of ${sweep.summary.flows.toLocaleString()} · last run ${formatDateTime(sweep.summary.lastRunAt)}`
+                      : `Of ${sweep.summary.flows.toLocaleString()} · no run yet`
+                  }
                   accent={sweep.summary.flowsWithIssues > 0}
                 />
               </div>
@@ -221,61 +240,6 @@ export default async function CoveragePage() {
           ) : (
             <Empty title="Turn sweep temporarily unavailable">
               The sweep store could not be reached. Its data is unaffected; reload to retry.
-            </Empty>
-          )}
-        </Card>
-
-        <Card title="Retrieval by flow" subtitle="Observed executions, newest seven-day window">
-          {report.byFlow.length > 0 ? (
-            <DataTable label="Capture coverage by flow">
-              <table>
-                <thead>
-                  <tr>
-                    <th scope="col">Flow</th>
-                    <th scope="col" className="num">
-                      Observed
-                    </th>
-                    <th scope="col" className="num">
-                      Archived
-                    </th>
-                    <th scope="col" className="num">
-                      No history
-                    </th>
-                    <th scope="col" className="num">
-                      Failed
-                    </th>
-                    <th scope="col">Health</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.byFlow.map((flow) => (
-                    <tr key={flow.flowId}>
-                      <td>
-                        <strong>{flow.flowName ?? 'Unnamed flow'}</strong>
-                        <br />
-                        <ShortId id={flow.flowId} />
-                      </td>
-                      <td className="num">{flow.observed}</td>
-                      <td className="num">{flow.archived}</td>
-                      <td className="num">{flow.noHistory || '—'}</td>
-                      <td className="num">{flow.failed || '—'}</td>
-                      <td>
-                        {flow.failed > 0 ? (
-                          <Pill tone="bad">Needs retry</Pill>
-                        ) : flow.archived > 0 ? (
-                          <Pill tone="good">Healthy</Pill>
-                        ) : (
-                          <Pill tone="warn">No archive</Pill>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </DataTable>
-          ) : (
-            <Empty title="No executions observed yet">
-              Start Live capture and complete one of the selected flows.
             </Empty>
           )}
         </Card>

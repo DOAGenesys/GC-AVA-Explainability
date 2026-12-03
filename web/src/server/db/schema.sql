@@ -93,8 +93,9 @@ CREATE INDEX IF NOT EXISTS ava_tool_calls_name_idx ON ava_tool_calls (tool_name,
 CREATE INDEX IF NOT EXISTS ava_tool_calls_occurred_idx ON ava_tool_calls (occurred_at DESC);
 
 -- Ingestion accounting. This table is a first-class feature, not plumbing: the architecture's
--- claim is that observability costs ~0.2 API calls per execution, and a claim nobody measures in
--- production is a claim that quietly stops being true.
+-- claim is that observability costs zero API calls per execution through the event's history link
+-- and ~0.2 through the Jobs fallback, and a claim nobody measures in production is a claim that
+-- quietly stops being true. `detail` records the link and fallback counts per run.
 CREATE TABLE IF NOT EXISTS ingest_runs (
   id                SERIAL PRIMARY KEY,
   kind              TEXT NOT NULL,

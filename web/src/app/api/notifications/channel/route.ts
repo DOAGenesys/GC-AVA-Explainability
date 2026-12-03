@@ -36,8 +36,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     const channel = await createNotificationChannel();
+    // The channel id is the capability inside the connect URI, so it stays out of the logs.
     logger.info('notifications.channel.created', {
-      channelId: channel.id,
       topics: built.topics,
       expires: channel.expires,
       apiCalls: channel.apiCalls,

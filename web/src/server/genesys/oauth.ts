@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { cookies } from 'next/headers';
 import type { NextRequest, NextResponse } from 'next/server';
 import { AppError } from '@/lib/errors';
-import { getServerConfig, normalizeRegionHost } from '../config';
+import { getServerConfig, isGenesysApiHost, normalizeRegionHost } from '../config';
 import { decryptJson, encryptJson } from '../auth/secure-cookie';
 import { issueCsrfToken, issueSessionToken } from '../auth/guards';
 import {
@@ -234,7 +234,9 @@ export async function getAccessToken(
   options: { forceRefresh?: boolean } = {},
 ): Promise<AccessTokenResult> {
   let authContext = context ?? (await getGenesysAuthContextFromCookie());
-  if (!authContext) throw new AppError('GENESYS_NOT_CONFIGURED');
+  if (!authContext || !isGenesysApiHost(authContext.regionHost)) {
+    throw new AppError('GENESYS_NOT_CONFIGURED');
+  }
 
   const shouldRefresh = options.forceRefresh || authContext.expiresAtMs - Date.now() <= 60_000;
   if (!shouldRefresh) {
@@ -267,7 +269,9 @@ export async function buildAuthorizeRedirect(req: NextRequest): Promise<{
   if (!clientId || !regionInput) throw new AppError('APP_BAD_REQUEST');
 
   const regionHost = normalizeRegionHost(regionInput);
-  if (!regionHost) throw new AppError('APP_BAD_REQUEST', { detail: 'invalid Genesys region' });
+  if (!regionHost) {
+    throw new AppError('APP_BAD_REQUEST', { detail: 'not a Genesys Cloud region' });
+  }
 
   const verifier = createPkceVerifier();
   const challenge = createPkceChallenge(verifier);
@@ -370,7 +374,7 @@ export async function currentGenesysIdentity(): Promise<{
   expiresAt: number;
 } | null> {
   const context = await getGenesysAuthContextFromCookie();
-  if (!context) return null;
+  if (!context || !isGenesysApiHost(context.regionHost)) return null;
   return {
     username: displayName(context.user),
     regionHost: context.regionHost,

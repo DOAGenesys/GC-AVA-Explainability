@@ -7,7 +7,7 @@ import 'server-only';
  */
 
 const SENSITIVE_KEYS =
-  /^(authorization|access_?token|refresh_?token|client_?secret|code|code_verifier|password|downloaduri)$/i;
+  /^(authorization|access_?token|refresh_?token|client_?secret|code|code_verifier|password|downloaduri|executionhistoryuri|historyuri)$/i;
 const TOKEN_LIKE = /\b(?:eyJ[\w-]{10,}|[A-Za-z0-9_-]{40,})\b/g;
 
 function scrubString(value: string): string {

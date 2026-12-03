@@ -5,10 +5,10 @@ export interface TechnicalAsset {
 }
 
 /**
- * Compact, page-specific lineage for the Notifications → Jobs capture path.
+ * Compact, page-specific lineage for the Notifications → execution history capture path.
  *
- * Keeping this presentational and server-rendered avoids adding client JavaScript to analytical
- * pages while giving every metric a visible provenance.
+ * Collapsed to one row that names the Genesys Cloud assets, so provenance stays visible on every
+ * page without competing with the data. Server-rendered, so it adds no client JavaScript.
  */
 export function TechnicalAssets({
   summary,
@@ -18,27 +18,28 @@ export function TechnicalAssets({
   assets: readonly TechnicalAsset[];
 }) {
   return (
-    <aside className="technical-assets" aria-label="Genesys Cloud assets used by this section">
-      <header>
-        <span>Genesys Cloud assets</span>
-        <p>{summary}</p>
-      </header>
+    <details className="technical-assets">
+      <summary>
+        <span className="technical-assets-label">Genesys Cloud assets</span>
+        <span className="technical-assets-names">
+          {assets.map((asset) => asset.name).join(' · ')}
+        </span>
+        <span className="technical-assets-toggle" aria-hidden="true" />
+      </summary>
+      <p>{summary}</p>
       <div className="technical-asset-list">
         {assets.map((asset, index) => (
-          <div className="technical-asset" key={`${asset.name}-${asset.reference ?? index}`}>
-            <span aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
-            <dl>
-              <dt>{asset.name}</dt>
-              <dd>{asset.role}</dd>
-              {asset.reference ? (
-                <dd className="technical-reference">
-                  <code>{asset.reference}</code>
-                </dd>
-              ) : null}
-            </dl>
-          </div>
+          <dl className="technical-asset" key={`${asset.name}-${asset.reference ?? index}`}>
+            <dt>{asset.name}</dt>
+            <dd>{asset.role}</dd>
+            {asset.reference ? (
+              <dd className="technical-reference">
+                <code>{asset.reference}</code>
+              </dd>
+            ) : null}
+          </dl>
         ))}
       </div>
-    </aside>
+    </details>
   );
 }

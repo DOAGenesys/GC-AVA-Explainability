@@ -2,17 +2,20 @@
 
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { CaptureResponse } from '@/lib/capture-contract';
+import type { CaptureResponse, CaptureRetrievalMethod } from '@/lib/capture-contract';
 import {
-  FLOW_INSTANCE_TOPIC,
   MAX_CAPTURE_FLOWS,
   buildNotificationTopics,
   eventHighlights,
   extractExecutionPointer,
+  extractHistoryLink,
   isGenesysId,
+  isHistoryLinkLive,
   normalizeNotification,
   parseFlowIds,
+  redactHistoryLinks,
   type ExecutionPointer,
+  type HistoryLink,
 } from '@/lib/notification-events';
 import { CSRF_COOKIE, CSRF_HEADER } from '@/server/auth/cookies';
 
@@ -34,7 +37,9 @@ interface CapturedEvent {
   body: unknown;
   raw: unknown;
   pointer: ExecutionPointer | null;
+  hasHistoryLink: boolean;
   archiveState: ArchiveState;
+  retrievalMethod?: CaptureRetrievalMethod;
   bytes?: number;
   jobsStatusCode?: string | null;
   sessionId?: string;
@@ -48,15 +53,11 @@ interface ChannelResponse {
 }
 
 interface CaptureTotals {
-  batches: number;
-  jobs: number;
   apiCalls: number;
   fetched: number;
   archived: number;
   noHistory: number;
-  failed: number;
-  skipped: number;
-  lastRatio: number | null;
+  direct: number;
 }
 
 interface FlowOption {
@@ -74,18 +75,17 @@ interface ReadySessionNotice {
 
 const MAX_EVENTS = 500;
 const JOBS_BATCH_SIZE = 10;
+/** Executions with a history link cost no API call, so they only wait to coalesce a burst. */
+const LINKED_FLUSH_MS = 1_000;
+/** Executions without one wait for company, since a Jobs request costs the same for 1 id or 10. */
 const AUTO_FLUSH_MS = 30_000;
 const READY_SESSIONS_STORAGE_KEY = 'ava-ready-sessions-v1';
 const EMPTY_TOTALS: CaptureTotals = {
-  batches: 0,
-  jobs: 0,
   apiCalls: 0,
   fetched: 0,
   archived: 0,
   noHistory: 0,
-  failed: 0,
-  skipped: 0,
-  lastRatio: null,
+  direct: 0,
 };
 
 function csrfToken(): string | null {
@@ -110,15 +110,15 @@ function statusLabel(state: ConnectionState): string {
     case 'connecting':
       return 'Connecting';
     case 'live':
-      return 'Capture live';
+      return 'Live';
     case 'stopping':
-      return 'Finishing batch';
+      return 'Archiving pending';
     case 'closed':
-      return 'Capture stopped';
+      return 'Stopped';
     case 'error':
       return 'Connection error';
     default:
-      return 'Ready to capture';
+      return 'Not capturing';
   }
 }
 
@@ -141,6 +141,20 @@ function archiveLabel(state: ArchiveState): string {
     default:
       return 'Invalid pointer';
   }
+}
+
+/** The wire form of a pending execution: its pointer plus its link while the link is live. */
+function attachHistoryLink(
+  pointer: ExecutionPointer,
+  links: Map<string, HistoryLink>,
+  nowMs: number,
+) {
+  const link = links.get(pointer.executionId);
+  if (!link || !isHistoryLinkLive(link, nowMs)) {
+    links.delete(pointer.executionId);
+    return pointer;
+  }
+  return { ...pointer, historyUri: link.uri, historyUriExpiresAtMs: link.expiresAtMs };
 }
 
 function pretty(value: unknown): string {
@@ -184,9 +198,9 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
   const [activeTopics, setActiveTopics] = useState<string[]>([]);
   const [expires, setExpires] = useState<string | null>(null);
   const [events, setEvents] = useState<CapturedEvent[]>([]);
-  const [heartbeats, setHeartbeats] = useState(0);
   const [lastActivity, setLastActivity] = useState<string | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
+  const [pendingLinkedCount, setPendingLinkedCount] = useState(0);
   const [flushing, setFlushing] = useState(false);
   const [totals, setTotals] = useState<CaptureTotals>(EMPTY_TOTALS);
   const [error, setError] = useState<string | null>(null);
@@ -202,9 +216,13 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
   const failedRef = useRef(false);
   const seenExecutionIdsRef = useRef(new Set<string>());
   const pendingRef = useRef<ExecutionPointer[]>([]);
+  const queuedAtRef = useRef(new Map<string, number>());
+  // Pre-signed links stay in this ref, outside rendered state, and are attached only when posting.
+  const historyLinksRef = useRef(new Map<string, HistoryLink>());
   const retryableRef = useRef(new Map<string, ExecutionPointer>());
   const flushInProgressRef = useRef(false);
   const flushRequestedRef = useRef(false);
+  const flushAllRequestedRef = useRef(false);
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -282,6 +300,14 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
     return () => window.clearTimeout(restore);
   }, []);
 
+  function hasLiveLink(pointer: ExecutionPointer, nowMs: number): boolean {
+    return isHistoryLinkLive(historyLinksRef.current.get(pointer.executionId), nowMs);
+  }
+
+  function withHistoryLink(pointer: ExecutionPointer) {
+    return attachHistoryLink(pointer, historyLinksRef.current, Date.now());
+  }
+
   function persistPendingOnExit() {
     const token = csrfToken();
     if (!token) return;
@@ -292,9 +318,14 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
       byExecution.set(pointer.executionId, pointer);
     }
     pendingRef.current = [];
+    queuedAtRef.current.clear();
     retryableRef.current.clear();
 
-    const pointers = [...byExecution.values()];
+    const nowMs = Date.now();
+    const pointers = [...byExecution.values()].map((pointer) =>
+      attachHistoryLink(pointer, historyLinksRef.current, nowMs),
+    );
+    historyLinksRef.current.clear();
     for (let start = 0; start < pointers.length; start += JOBS_BATCH_SIZE) {
       const batch = pointers.slice(start, start + JOBS_BATCH_SIZE);
       void fetch('/api/capture/executions', {
@@ -340,12 +371,62 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
     setFlowIds((current) => current.filter((candidate) => candidate !== flowId));
   }
 
+  function oldestQueuedAt(nowMs: number): number {
+    return Math.min(
+      ...pendingRef.current.map((pointer) => queuedAtRef.current.get(pointer.executionId) ?? nowMs),
+    );
+  }
+
+  function syncPendingCounts() {
+    const nowMs = Date.now();
+    setPendingCount(pendingRef.current.length);
+    setPendingLinkedCount(
+      pendingRef.current.filter((pointer) => hasLiveLink(pointer, nowMs)).length,
+    );
+  }
+
   function scheduleFlush() {
     if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
+    flushTimerRef.current = null;
+    if (pendingRef.current.length === 0) return;
+
+    const nowMs = Date.now();
+    const delay = pendingRef.current.some((pointer) => hasLiveLink(pointer, nowMs))
+      ? LINKED_FLUSH_MS
+      : Math.max(0, oldestQueuedAt(nowMs) + AUTO_FLUSH_MS - nowMs);
     flushTimerRef.current = setTimeout(() => {
       flushTimerRef.current = null;
       void flushPending();
-    }, AUTO_FLUSH_MS);
+    }, delay);
+  }
+
+  /** Linked executions are always due; the rest wait for a full Jobs batch or for 30 seconds. */
+  function takeDueBatch(all: boolean): ExecutionPointer[] {
+    const nowMs = Date.now();
+    const pending = pendingRef.current;
+    let batch = pending.filter((pointer) => hasLiveLink(pointer, nowMs)).slice(0, JOBS_BATCH_SIZE);
+    if (batch.length === 0) {
+      const due =
+        all || pending.length >= JOBS_BATCH_SIZE || nowMs - oldestQueuedAt(nowMs) >= AUTO_FLUSH_MS;
+      batch = due ? pending.slice(0, JOBS_BATCH_SIZE) : [];
+    }
+
+    const taken = new Set(batch.map((pointer) => pointer.executionId));
+    pendingRef.current = pending.filter((pointer) => !taken.has(pointer.executionId));
+    for (const executionId of taken) queuedAtRef.current.delete(executionId);
+    return batch;
+  }
+
+  function addToPending(pointers: ExecutionPointer[]) {
+    const nowMs = Date.now();
+    const queued = new Set(pendingRef.current.map((pointer) => pointer.executionId));
+    for (const pointer of pointers) {
+      if (queued.has(pointer.executionId)) continue;
+      queued.add(pointer.executionId);
+      pendingRef.current.push(pointer);
+      queuedAtRef.current.set(pointer.executionId, nowMs);
+    }
+    syncPendingCounts();
   }
 
   function updateEventStates(
@@ -378,7 +459,7 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
           'Content-Type': 'application/json',
           [CSRF_HEADER]: token,
         },
-        body: JSON.stringify({ executions: batch }),
+        body: JSON.stringify({ executions: batch.map(withHistoryLink) }),
         keepalive: true,
       });
       const body = (await response.json().catch(() => null)) as
@@ -394,6 +475,9 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
 
       const capture = body as CaptureResponse;
       for (const executionId of executionIds) retryableRef.current.delete(executionId);
+      for (const result of capture.results) {
+        if (result.status !== 'download_failed') historyLinksRef.current.delete(result.executionId);
+      }
       const pointerByExecution = new Map(batch.map((pointer) => [pointer.executionId, pointer]));
       const newlyReady = capture.results.flatMap((result): ReadySessionNotice[] => {
         const pointer = pointerByExecution.get(result.executionId);
@@ -435,6 +519,7 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
           return {
             ...event,
             archiveState,
+            retrievalMethod: result.retrievalMethod,
             bytes: result.bytes,
             jobsStatusCode: result.jobsStatusCode,
             sessionId: result.sessionId,
@@ -442,15 +527,11 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
         }),
       );
       setTotals((current) => ({
-        batches: current.batches + 1,
-        jobs: current.jobs + capture.metrics.jobs.length,
         apiCalls: current.apiCalls + capture.apiCalls,
         fetched: current.fetched + capture.metrics.fetched,
         archived: current.archived + capture.metrics.archived,
         noHistory: current.noHistory + capture.metrics.noHistory,
-        failed: current.failed + capture.metrics.downloadFailed,
-        skipped: current.skipped + capture.metrics.skippedSettled,
-        lastRatio: capture.metrics.apiCallsPerExecution,
+        direct: current.direct + capture.metrics.directDownloads,
       }));
       setError(
         capture.ok ? null : 'The traces were archived, but capture accounting could not be saved.',
@@ -467,6 +548,7 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
   async function flushPending(options: { all?: boolean } = {}) {
     if (flushInProgressRef.current) {
       flushRequestedRef.current = true;
+      if (options.all) flushAllRequestedRef.current = true;
       return;
     }
     if (flushTimerRef.current) {
@@ -478,34 +560,40 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
     flushInProgressRef.current = true;
     setFlushing(true);
     try {
-      do {
-        const batch = pendingRef.current.splice(0, JOBS_BATCH_SIZE);
-        setPendingCount(pendingRef.current.length);
+      for (;;) {
+        const batch = takeDueBatch(Boolean(options.all));
+        syncPendingCounts();
+        if (batch.length === 0) break;
         const completed = await postCaptureBatch(batch);
         if (!completed) break;
-      } while (options.all && pendingRef.current.length > 0);
+      }
     } finally {
       flushInProgressRef.current = false;
       setFlushing(false);
     }
 
-    const shouldContinue =
-      pendingRef.current.length >= JOBS_BATCH_SIZE ||
-      (flushRequestedRef.current && pendingRef.current.length > 0);
+    const again = flushRequestedRef.current;
+    const againAll = flushAllRequestedRef.current;
     flushRequestedRef.current = false;
-    if (shouldContinue) void flushPending(options);
-    else if (pendingRef.current.length > 0) scheduleFlush();
+    flushAllRequestedRef.current = false;
+    if (again && pendingRef.current.length > 0) void flushPending({ all: againAll });
+    else scheduleFlush();
   }
 
-  function queueExecution(pointer: ExecutionPointer) {
+  function queueExecution(pointer: ExecutionPointer, link: HistoryLink | null) {
     const key = pointer.executionId.toLowerCase();
     if (seenExecutionIdsRef.current.has(key)) return false;
     seenExecutionIdsRef.current.add(key);
-    pendingRef.current.push(pointer);
-    setPendingCount(pendingRef.current.length);
+    if (link) historyLinksRef.current.set(pointer.executionId, link);
+    addToPending([pointer]);
 
-    if (pendingRef.current.length >= JOBS_BATCH_SIZE) void flushPending();
-    else scheduleFlush();
+    const nowMs = Date.now();
+    const linked = pendingRef.current.filter((pending) => hasLiveLink(pending, nowMs)).length;
+    if (linked >= JOBS_BATCH_SIZE || pendingRef.current.length - linked >= JOBS_BATCH_SIZE) {
+      void flushPending();
+    } else {
+      scheduleFlush();
+    }
     return true;
   }
 
@@ -612,21 +700,21 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
         }
 
         const normalized = normalizeNotification(parsed);
-        if (normalized.topicName === 'channel.metadata') {
-          setHeartbeats((count) => count + 1);
-          return;
-        }
+        if (normalized.topicName === 'channel.metadata') return;
 
         const pointer = extractExecutionPointer(normalized.body);
-        const queued = pointer ? queueExecution(pointer) : false;
+        const link = pointer ? extractHistoryLink(normalized.body, Date.parse(receivedAt)) : null;
+        const queued = pointer ? queueExecution(pointer, link) : false;
+        const shown = normalizeNotification(redactHistoryLinks(parsed));
         sequenceRef.current += 1;
         const captured: CapturedEvent = {
           id: sequenceRef.current,
           receivedAt,
-          topicName: normalized.topicName,
-          body: normalized.body,
-          raw: normalized.raw,
+          topicName: shown.topicName,
+          body: shown.body,
+          raw: shown.raw,
           pointer,
+          hasHistoryLink: link !== null,
           archiveState: pointer ? (queued ? 'queued' : 'duplicate') : 'invalid',
         };
         setEvents((current) => [captured, ...current].slice(0, MAX_EVENTS));
@@ -702,14 +790,10 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
       .map((event) => event.pointer as ExecutionPointer);
     if (failed.length === 0) return;
 
-    const queuedIds = new Set(pendingRef.current.map((pointer) => pointer.executionId));
-    for (const pointer of failed) {
-      retryableRef.current.delete(pointer.executionId);
-      if (!queuedIds.has(pointer.executionId)) pendingRef.current.push(pointer);
-    }
+    for (const pointer of failed) retryableRef.current.delete(pointer.executionId);
+    addToPending(failed);
     const retryIds = new Set(failed.map((pointer) => pointer.executionId));
     updateEventStates(retryIds, { archiveState: 'queued' });
-    setPendingCount(pendingRef.current.length);
     void flushPending({ all: true });
   }
 
@@ -724,93 +808,24 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
     }
   }
 
-  function copySelection() {
-    const selection = window.getSelection()?.toString().trim();
-    if (!selection) {
-      setCopyNotice('Select a JSON fragment first.');
-      return;
-    }
-    void copy(selection, 'Selected fragment copied.');
-  }
+  const listening = expires !== null && (connection === 'live' || connection === 'connecting');
+  const waitingForJobs = pendingCount - pendingLinkedCount;
 
   return (
     <div className="live-console capture-console">
-      <section className="capture-hero" aria-labelledby="capture-heading">
-        <div className="capture-hero-copy">
-          <span className="section-kicker">Zero-discovery capture</span>
-          <h2 id="capture-heading">Turn live flow completions into full traces</h2>
-          <p>
-            One notification supplies all three identifiers the archive needs. Execution IDs wait
-            briefly for company, then travel to the Jobs API in efficient batches of ten.
-          </p>
-          <div className="capture-path" aria-label="Capture path">
-            <span>Flow event</span>
-            <i aria-hidden="true">→</i>
-            <span>Execution pointer</span>
-            <i aria-hidden="true">→</i>
-            <span>Jobs batch</span>
-            <i aria-hidden="true">→</i>
-            <span>Archived trace</span>
-          </div>
-        </div>
-        <div className={`connection-badge is-${connection}`}>
-          <span aria-hidden="true" />
-          {statusLabel(connection)}
-        </div>
-      </section>
-
       <section className="subscription-builder flow-picker" aria-labelledby="flows-heading">
         <div className="builder-heading">
-          <div>
-            <span className="section-kicker">1 · Choose coverage</span>
-            <h2 id="flows-heading">Flows to capture</h2>
-            <p>
-              Add one flow or paste an entire list. Every flow becomes one concrete subscription.
-            </p>
+          <h2 id="flows-heading">Flows to capture</h2>
+          <div className={`connection-badge is-${connection}`} role="status">
+            <span aria-hidden="true" />
+            {statusLabel(connection)}
           </div>
-          <div className="topic-lockup">
-            <span className="topic-lockup-icon" aria-hidden="true">
-              <i />
-            </span>
-            <span>
-              <strong>{FLOW_INSTANCE_TOPIC.label}</strong>
-              <code>{FLOW_INSTANCE_TOPIC.template}</code>
-            </span>
-          </div>
-        </div>
-
-        <div className="flow-add-row">
-          <label className="live-field flow-entry">
-            <span>Flow IDs</span>
-            <textarea
-              value={flowDraft}
-              disabled={locked}
-              onChange={(event) => setFlowDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault();
-                  addFlows(parseFlowIds(flowDraft));
-                }
-              }}
-              placeholder="Paste one or several UUIDs, separated by commas or new lines"
-              spellCheck={false}
-              rows={2}
-            />
-          </label>
-          <button
-            className="btn-add-flow"
-            type="button"
-            disabled={locked || !flowDraft.trim()}
-            onClick={() => addFlows(parseFlowIds(flowDraft))}
-          >
-            <PlusIcon /> Add flows
-          </button>
         </div>
 
         {flowOptions.length > 0 ? (
           <div className="known-flow-row">
             <label>
-              <span>Or choose a known AVA flow</span>
+              <span>Add a known AVA flow</span>
               <select
                 disabled={locked}
                 value=""
@@ -831,10 +846,38 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
               disabled={locked || flowOptions.length === flowIds.length}
               onClick={() => addFlows(flowOptions.map((flow) => flow.flowId))}
             >
-              Add all known flows
+              Add all
             </button>
           </div>
         ) : null}
+
+        <div className="flow-add-row">
+          <label className="live-field flow-entry">
+            <span>{flowOptions.length > 0 ? 'Or paste flow IDs' : 'Flow IDs'}</span>
+            <textarea
+              value={flowDraft}
+              disabled={locked}
+              onChange={(event) => setFlowDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault();
+                  addFlows(parseFlowIds(flowDraft));
+                }
+              }}
+              placeholder="One or more flow IDs, separated by commas or new lines"
+              spellCheck={false}
+              rows={1}
+            />
+          </label>
+          <button
+            className="btn-add-flow"
+            type="button"
+            disabled={locked || !flowDraft.trim()}
+            onClick={() => addFlows(parseFlowIds(flowDraft))}
+          >
+            <PlusIcon /> Add
+          </button>
+        </div>
 
         {flowIds.length > 0 ? (
           <div className="flow-chip-list" aria-label={`${flowIds.length} selected flows`}>
@@ -842,7 +885,6 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
               const option = optionById.get(flowId);
               return (
                 <div className="flow-chip" key={flowId}>
-                  <span className="flow-chip-index">{flowIds.indexOf(flowId) + 1}</span>
                   <span>
                     <strong>{option?.name ?? 'Flow'}</strong>
                     <code>{flowId}</code>
@@ -859,12 +901,7 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
               );
             })}
           </div>
-        ) : (
-          <div className="flow-picker-empty">
-            <span aria-hidden="true">01</span>
-            <p>Add the flows whose completed executions should enter this archive.</p>
-          </div>
-        )}
+        ) : null}
 
         {flowError ? (
           <div className="live-error" role="alert">
@@ -880,46 +917,60 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
         ) : null}
 
         <div className="subscription-actions capture-actions">
-          <button
-            className="btn-live-primary"
-            type="button"
-            disabled={locked || preview.errors.length > 0}
-            onClick={startCapture}
-          >
-            <span className="live-button-dot" aria-hidden="true" />
-            {connection === 'connecting' ? 'Opening channel…' : 'Start capture'}
-          </button>
-          <button
-            className="btn-live-secondary"
-            type="button"
-            disabled={connection !== 'live' && connection !== 'connecting'}
-            onClick={() => void stopCapture()}
-          >
-            Stop and archive pending
-          </button>
-          <div className="capture-scope">
-            <strong>
-              {flowIds.length} {flowIds.length === 1 ? 'flow' : 'flows'}
-            </strong>
-            <span>1 channel · {flowIds.length} concrete topics</span>
-          </div>
+          {locked ? (
+            <button
+              className="btn-live-secondary"
+              type="button"
+              disabled={connection === 'stopping'}
+              onClick={() => void stopCapture()}
+            >
+              {connection === 'stopping' ? 'Archiving pending…' : 'Stop capture'}
+            </button>
+          ) : (
+            <button
+              className="btn-live-primary"
+              type="button"
+              disabled={preview.errors.length > 0}
+              onClick={startCapture}
+            >
+              <span className="live-button-dot" aria-hidden="true" />
+              Start capture
+            </button>
+          )}
+          <span className="capture-scope">
+            {listening
+              ? `Listening to ${activeTopics.length} ${activeTopics.length === 1 ? 'flow' : 'flows'} · channel open until ${new Date(expires).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`
+              : flowIds.length > 0
+                ? `${flowIds.length} ${flowIds.length === 1 ? 'flow' : 'flows'} selected`
+                : 'Add at least one flow to start'}
+          </span>
         </div>
       </section>
 
       <section className="event-console capture-monitor" aria-labelledby="events-heading">
         <header className="event-console-head">
           <div>
-            <span className="section-kicker">2 · Capture and archive</span>
-            <h2 id="events-heading">Execution stream</h2>
+            <h2 id="events-heading">Executions</h2>
             <p aria-live="polite">
-              {events.length.toLocaleString()} events · {heartbeats.toLocaleString()} heartbeats
-              {lastActivity ? ` · Last activity ${timeLabel(lastActivity)}` : ''}
+              {copyNotice ??
+                `${events.length.toLocaleString()} ${events.length === 1 ? 'event' : 'events'}${lastActivity ? ` · last activity ${timeLabel(lastActivity)}` : ''}`}
             </p>
           </div>
           <div className="event-actions">
-            <button type="button" onClick={copySelection}>
-              <CopyIcon /> Copy selected
-            </button>
+            {retryable > 0 ? (
+              <button type="button" disabled={flushing} onClick={retryFailed}>
+                Retry {retryable} failed
+              </button>
+            ) : null}
+            {waitingForJobs > 0 ? (
+              <button
+                type="button"
+                disabled={flushing}
+                onClick={() => void flushPending({ all: true })}
+              >
+                Archive now
+              </button>
+            ) : null}
             <button
               type="button"
               disabled={events.length === 0}
@@ -941,29 +992,34 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
 
         <div className="capture-metrics">
           <div>
-            <span>Pending batch</span>
-            <strong>
-              {pendingCount}
-              <small> / {JOBS_BATCH_SIZE}</small>
-            </strong>
-            <i>
-              <b style={{ width: `${Math.min(100, pendingCount * 10)}%` }} />
-            </i>
-          </div>
-          <div>
-            <span>Traces archived</span>
+            <span>Archived</span>
             <strong>{totals.archived}</strong>
-            <small>{totals.noHistory} confirmed without history</small>
+            <small>{totals.direct} through the event link</small>
           </div>
           <div>
-            <span>Jobs submitted</span>
-            <strong>{totals.jobs}</strong>
-            <small>{totals.batches} capture batches</small>
+            <span>No history</span>
+            <strong>{totals.noHistory}</strong>
+            <small>Genesys kept no trace</small>
           </div>
           <div>
-            <span>Last API efficiency</span>
-            <strong>{totals.lastRatio?.toFixed(3) ?? '—'}</strong>
-            <small>calls / execution · floor 0.2</small>
+            <span>Pending</span>
+            <strong>{pendingCount}</strong>
+            <small>
+              {pendingLinkedCount > 0 || (flushing && pendingCount === 0)
+                ? 'Archiving now'
+                : waitingForJobs > 0
+                  ? `Jobs batch within ${AUTO_FLUSH_MS / 1000} seconds`
+                  : 'Nothing waiting'}
+            </small>
+          </div>
+          <div>
+            <span>API calls</span>
+            <strong>{totals.apiCalls}</strong>
+            <small>
+              {totals.fetched > 0
+                ? `${(totals.apiCalls / totals.fetched).toFixed(2)} per execution`
+                : 'None for event-link traces'}
+            </small>
           </div>
         </div>
 
@@ -972,18 +1028,13 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
             <span className="session-ready-icon" aria-hidden="true">
               ✓
             </span>
-            <span>
-              <strong>
-                {readySessions.length === 1
-                  ? 'A new session is ready'
-                  : `${readySessions.length} new sessions are ready`}
-              </strong>
-              <small>
-                Jobs retrieval finished and the captured execution is now available in Sessions.
-              </small>
-            </span>
-            <Link href={`/sessions/${readySessions[0]!.sessionId}`}>Open latest session</Link>
-            <Link href="/sessions">View all sessions</Link>
+            <strong>
+              {readySessions.length === 1
+                ? 'A new session is ready'
+                : `${readySessions.length} new sessions are ready`}
+            </strong>
+            <Link href={`/sessions/${readySessions[0]!.sessionId}`}>Open latest</Link>
+            <Link href="/sessions">All sessions</Link>
             <button
               type="button"
               aria-label="Dismiss session notification"
@@ -997,52 +1048,16 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
           </div>
         ) : null}
 
-        <div className="event-toolbar capture-toolbar">
-          <span className="channel-lifetime">
-            {expires
-              ? `${activeTopics.length} flows live · Channel expires ${new Date(expires).toLocaleString()}`
-              : 'No active capture channel'}
-          </span>
-          <span>
-            {pendingCount > 0
-              ? `Auto-archive in ≤30 seconds${flushing ? ' · retrieving now' : ''}`
-              : flushing
-                ? 'Retrieving trace batch…'
-                : 'Waiting for the next execution'}
-          </span>
-          <div>
-            {retryable > 0 ? (
-              <button type="button" disabled={flushing} onClick={retryFailed}>
-                Retry {retryable} failed
-              </button>
-            ) : null}
-            <button
-              type="button"
-              disabled={pendingCount === 0 || flushing}
-              onClick={() => void flushPending({ all: true })}
-            >
-              {flushing ? 'Retrieving…' : 'Archive pending now'}
-            </button>
-          </div>
-          {copyNotice ? (
-            <span className="copy-notice" role="status">
-              {copyNotice}
-            </span>
-          ) : null}
-        </div>
-
         {events.length === 0 ? (
           <div className="event-empty capture-empty">
             <span className={connection === 'live' ? 'radar is-live' : 'radar'} aria-hidden="true">
               <i />
             </span>
-            <strong>
-              {connection === 'live' ? 'Capture is listening' : 'Your stream is ready'}
-            </strong>
+            <strong>{connection === 'live' ? 'Listening' : 'No executions yet'}</strong>
             <p>
               {connection === 'live'
-                ? 'Complete a selected flow. Its execution pointer will appear immediately, then join the next efficient Jobs batch.'
-                : 'Choose one or more flows above, then start capture. No discovery query or scheduled polling is involved.'}
+                ? 'Complete one of the selected flows. Its execution appears here and is archived automatically.'
+                : 'Add flows above and start a capture.'}
             </p>
           </div>
         ) : (
@@ -1051,6 +1066,11 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
               <EventCard
                 key={event.id}
                 event={event}
+                flowName={
+                  event.pointer
+                    ? optionById.get(event.pointer.flowId.toLowerCase())?.name
+                    : undefined
+                }
                 newest={index === 0}
                 onCopy={(value, notice) => void copy(value, notice)}
               />
@@ -1062,43 +1082,67 @@ export function NotificationStream({ flowOptions }: { flowOptions: FlowOption[] 
   );
 }
 
+function retrievalNote(event: CapturedEvent): string {
+  const via =
+    event.retrievalMethod === 'event-uri'
+      ? 'via event link'
+      : event.retrievalMethod === 'jobs'
+        ? 'via Jobs'
+        : event.pointer && !event.hasHistoryLink
+          ? 'no event link, Jobs fallback'
+          : '';
+  const size = event.bytes ? `${(event.bytes / 1024).toFixed(1)} KB` : '';
+  return [size, via].filter(Boolean).join(' ');
+}
+
 function EventCard({
   event,
+  flowName,
   newest,
   onCopy,
 }: {
   event: CapturedEvent;
+  flowName?: string;
   newest: boolean;
   onCopy: (value: string, notice: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const highlights = eventHighlights(event.body);
+  const highlights = open ? eventHighlights(event.body) : [];
+  const note = retrievalNote(event);
 
   return (
     <article className={newest ? 'event-card is-newest' : 'event-card'}>
       <div className="event-card-head">
-        <div className="event-index">#{event.id}</div>
         <div className="event-title">
-          <strong>{FLOW_INSTANCE_TOPIC.label}</strong>
+          <strong>{flowName ?? (event.pointer ? 'Flow execution' : event.topicName)}</strong>
           <code>
-            {event.pointer ? `Execution ${shortId(event.pointer.executionId)}` : event.topicName}
+            {event.pointer ? `Execution ${shortId(event.pointer.executionId)}` : 'Not an execution'}
+            {note ? ` · ${note}` : ''}
           </code>
         </div>
         <span className={`archive-badge is-${event.archiveState}`}>
           {event.archiveState === 'retrieving' ? <i aria-hidden="true" /> : null}
           {archiveLabel(event.archiveState)}
         </span>
+        {event.sessionId ? (
+          <Link className="event-open-session" href={`/sessions/${event.sessionId}`}>
+            Open session →
+          </Link>
+        ) : null}
         <time dateTime={event.receivedAt}>{timeLabel(event.receivedAt)}</time>
-        <button
-          type="button"
-          className="copy-event"
-          onClick={() => onCopy(pretty(event.raw), `Event #${event.id} copied.`)}
-        >
-          <CopyIcon /> Copy event
-        </button>
       </div>
 
-      {highlights.length > 0 ? (
+      <details
+        className="event-json"
+        open={open}
+        onToggle={(toggle) => setOpen(toggle.currentTarget.open)}
+      >
+        <summary>
+          <span>Event details</span>
+          <span className="disclosure-icon" aria-hidden="true">
+            +
+          </span>
+        </summary>
         <div className="event-highlights">
           {highlights.map((entry) => (
             <button
@@ -1112,29 +1156,15 @@ function EventCard({
               <CopyIcon />
             </button>
           ))}
+          <button
+            type="button"
+            className="copy-event"
+            onClick={() => onCopy(pretty(event.raw), 'Event JSON copied.')}
+          >
+            <CopyIcon /> Copy JSON
+          </button>
         </div>
-      ) : null}
-
-      {event.sessionId ? (
-        <div className="event-session-ready">
-          <span>Session ready in the explainability archive</span>
-          <Link href={`/sessions/${event.sessionId}`}>Open session →</Link>
-        </div>
-      ) : null}
-
-      <details
-        className="event-json"
-        open={open}
-        onToggle={(toggle) => setOpen(toggle.currentTarget.open)}
-      >
-        <summary>
-          <span>Complete JSON envelope</span>
-          <span>
-            {event.bytes ? `${event.bytes.toLocaleString()} trace bytes archived · ` : ''}
-            Expand / collapse
-          </span>
-        </summary>
-        <pre tabIndex={0}>{pretty(event.raw)}</pre>
+        {open ? <pre tabIndex={0}>{pretty(event.raw)}</pre> : null}
       </details>
     </article>
   );

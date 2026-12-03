@@ -24,18 +24,13 @@ export default async function DashboardPage() {
     getToolStats(WINDOW_DAYS),
   ]);
 
+  const archiveEmpty = metrics.executionsArchived === 0 && metrics.executionsNoHistory === 0;
+
   return (
     <>
       <PageHeader
-        eyebrow="Overview"
-        title="AVA observability"
-        description={
-          <>
-            Completed flow events provide execution, flow and conversation IDs in real time. The
-            archive sends those execution IDs directly to Jobs in batches of ten—without discovery
-            queries or scheduled polling.
-          </>
-        }
+        title="Overview"
+        description={`What your AVAs did in the last ${WINDOW_DAYS} days, from their full execution traces.`}
         action={
           <Link className="btn-link-primary" href="/live">
             Start live capture
@@ -45,31 +40,59 @@ export default async function DashboardPage() {
 
       <div className="stack">
         <TechnicalAssets
-          summary="A flow notification supplies the execution pointer; one asynchronous Jobs request can retrieve full histories for up to 10 such executions."
+          summary="A flow notification supplies the execution pointer and a pre-signed history link, so a full trace normally costs no Platform API call. An asynchronous Jobs request covers up to 10 executions whose events lack a usable link."
           assets={[
             {
               name: 'Notifications topic',
-              role: 'One concrete topic per flow emits executionId, flowId, and conversationId directly—no wildcard or discovery request.',
+              role: 'One concrete topic per flow emits executionId, flowId, conversationId and executionHistoryUri directly, with no wildcard or discovery request.',
               reference: 'v2.flows.instances.flow.{id}',
             },
             {
-              name: 'Asynchronous Jobs API',
-              role: 'A single job accepts up to 10 event-supplied execution IDs; the job is then polled until its result list is ready.',
-              reference: 'POST /api/v2/flows/instances/jobs · GET …/jobs/{jobId}',
+              name: 'Event history link',
+              role: 'A pre-signed link, valid for about an hour, to the same complete history the Jobs API would return, including AVA and tool evidence.',
+              reference: 'executionHistoryUri · executionHistoryUriTtl',
             },
             {
-              name: 'Execution downloads',
-              role: 'Each successful job result contains a pre-signed downloadUri for that execution’s complete history, including AVA and tool evidence.',
-              reference: 'job result entity → downloadUri',
+              name: 'Jobs fallback',
+              role: 'A single asynchronous job accepts up to 10 execution IDs whose links were missing or unusable, and is polled until its result list is ready.',
+              reference: 'POST /api/v2/flows/instances/jobs · GET …/jobs/{jobId}',
             },
           ]}
         />
+
+        {archiveEmpty ? (
+          <div className="capture-overview">
+            <div>
+              <span>01</span>
+              <strong>Listen</strong>
+              <p>Pick the AVA flows to watch and start a live capture.</p>
+            </div>
+            <div>
+              <span>02</span>
+              <strong>Archive</strong>
+              <p>Each completed execution&apos;s full trace is saved within seconds.</p>
+            </div>
+            <div>
+              <span>03</span>
+              <strong>Explain</strong>
+              <p>Review every session, tool call and outcome here.</p>
+            </div>
+            <Link href="/live">
+              <span aria-hidden="true">●</span>
+              Start live capture
+            </Link>
+          </div>
+        ) : null}
 
         <div className="grid grid-kpi">
           <Kpi
             label="Full traces"
             value={metrics.executionsArchived.toLocaleString()}
-            note={`Captured in the last ${WINDOW_DAYS} days`}
+            note={
+              metrics.truncatedTraces > 0
+                ? `${metrics.truncatedTraces.toLocaleString()} truncated by Genesys`
+                : `Last ${WINDOW_DAYS} days`
+            }
           />
           <Kpi
             label="Tool calls"
@@ -78,67 +101,31 @@ export default async function DashboardPage() {
             accent={metrics.toolFailures > 0}
           />
           <Kpi
-            label="Truncated traces"
-            value={metrics.truncatedTraces.toLocaleString()}
-            note="Reported directly by Genesys"
-            accent={metrics.truncatedTraces > 0}
-          />
-          <Kpi
             label="No history"
             value={metrics.executionsNoHistory.toLocaleString()}
-            note="Confirmed 404 responses"
+            note="Genesys kept no trace"
           />
           <Kpi
-            label="Platform API calls, 24h"
+            label="API calls, 24h"
             value={metrics.apiCalls24h.toLocaleString()}
-            note="Downloads excluded from API allowance"
+            note={
+              metrics.apiCallsPerExecution != null
+                ? `${metrics.apiCallsPerExecution.toFixed(2)} per execution`
+                : 'Trace downloads are free'
+            }
           />
         </div>
-
-        <div className="capture-overview">
-          <div>
-            <span>01</span>
-            <strong>Listen</strong>
-            <p>Choose one or many flow IDs and open a temporary Genesys notification channel.</p>
-          </div>
-          <div>
-            <span>02</span>
-            <strong>Batch</strong>
-            <p>Execution pointers collect up to the measured ten-ID Jobs API ceiling.</p>
-          </div>
-          <div>
-            <span>03</span>
-            <strong>Explain</strong>
-            <p>Full traces and tool calls are archived, flattened and ready for analysis.</p>
-          </div>
-          <Link href="/live">
-            <span aria-hidden="true">●</span>
-            Open capture studio
-          </Link>
-        </div>
-
-        {metrics.executionsNoHistory > 0 ? (
-          <div className="callout alert">
-            <strong>
-              {metrics.executionsNoHistory.toLocaleString()} execution
-              {metrics.executionsNoHistory === 1 ? ' has' : 's have'} no retrievable history.
-            </strong>
-            Genesys confirmed these with a 404. They are terminal outcomes and will not consume
-            budget again.
-          </div>
-        ) : null}
 
         <Card
           title="Tool activity"
-          subtitle="Data action calls extracted from captured execution history"
-          action={<Link href="/tools">Explore tool performance</Link>}
+          subtitle="Data action calls from captured traces"
+          action={<Link href="/tools">All tools</Link>}
         >
           {tools.length > 0 ? (
             <ToolBars data={tools.slice(0, 12)} />
           ) : (
-            <Empty title="No tool calls archived yet">
-              Start live capture, then complete a selected flow. Its trace will be retrieved and
-              tool calls will appear here automatically.
+            <Empty title="No tool calls yet">
+              Start a live capture and complete one of its flows. Its tool calls appear here.
             </Empty>
           )}
         </Card>

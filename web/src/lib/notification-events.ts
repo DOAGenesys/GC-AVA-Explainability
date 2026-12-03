@@ -2,9 +2,31 @@ export const FLOW_INSTANCE_TOPIC = {
   template: 'v2.flows.instances.flow.{id}',
   label: 'Flow execution completed',
   description:
-    'Delivers the execution, flow and conversation identifiers needed to retrieve full execution history without discovery.',
-  fields: ['executionId', 'conversationId', 'flowId', 'flowExitReason', 'execution'],
+    'Delivers the execution, flow and conversation identifiers plus a pre-signed link to the full execution history, so retrieval needs no discovery and no Platform API call.',
+  fields: [
+    'executionId',
+    'conversationId',
+    'flowId',
+    'flowExitReason',
+    'execution',
+    'executionHistoryUri',
+    'executionHistoryUriTtl',
+  ],
 } as const;
+
+/**
+ * The pre-signed history link is bearer-equivalent until it expires: anyone holding it can download
+ * the full trace, customer messages included. It may travel to this app's own capture route, but
+ * must never be displayed, copied, logged or persisted.
+ */
+export const HISTORY_URI_FIELD = 'executionHistoryUri';
+const HISTORY_URI_TTL_FIELD = 'executionHistoryUriTtl';
+export const HISTORY_URI_MAX_LENGTH = 4096;
+const HISTORY_URI_REDACTED = '[pre-signed link withheld]';
+/** Observed TTL is 3600 s. Without one, assume a short life so a stale link falls back to Jobs. */
+const HISTORY_URI_DEFAULT_TTL_SECONDS = 600;
+/** The TTL counts from publication rather than receipt, and the server still has to fetch it. */
+const HISTORY_URI_EXPIRY_MARGIN_MS = 60_000;
 
 /** Well below the Genesys 1,000-topic channel limit while remaining practical for an AVA estate. */
 export const MAX_CAPTURE_FLOWS = 100;
@@ -25,6 +47,12 @@ export interface ExecutionPointer {
   executionId: string;
   flowId: string;
   conversationId: string;
+}
+
+export interface HistoryLink {
+  uri: string;
+  /** Epoch milliseconds after which the link is treated as expired. */
+  expiresAtMs: number;
 }
 
 export interface EventHighlight {
@@ -133,6 +161,38 @@ export function extractExecutionPointer(body: unknown): ExecutionPointer | null 
     flowId: flowId.toLowerCase(),
     conversationId: conversationId.toLowerCase(),
   };
+}
+
+/** Read the event's pre-signed history link, if it carries a usable one. */
+export function extractHistoryLink(body: unknown, receivedAtMs: number): HistoryLink | null {
+  const source = record(body);
+  const rawUri = source?.[HISTORY_URI_FIELD];
+  const uri = typeof rawUri === 'string' ? rawUri.trim() : '';
+  if (!uri.startsWith('https://') || uri.length > HISTORY_URI_MAX_LENGTH) return null;
+
+  const ttlSeconds = Number(source?.[HISTORY_URI_TTL_FIELD]);
+  const ttl =
+    Number.isFinite(ttlSeconds) && ttlSeconds > 0 ? ttlSeconds : HISTORY_URI_DEFAULT_TTL_SECONDS;
+  return { uri, expiresAtMs: receivedAtMs + ttl * 1000 - HISTORY_URI_EXPIRY_MARGIN_MS };
+}
+
+export function isHistoryLinkLive(link: HistoryLink | undefined, nowMs: number): boolean {
+  return link !== undefined && link.expiresAtMs > nowMs;
+}
+
+/** A copy of a notification with every pre-signed history link withheld, safe to show or copy. */
+export function redactHistoryLinks(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactHistoryLinks);
+  const source = record(value);
+  if (!source) return value;
+  return Object.fromEntries(
+    Object.entries(source).map(([key, entry]) => [
+      key,
+      key === HISTORY_URI_FIELD && typeof entry === 'string'
+        ? HISTORY_URI_REDACTED
+        : redactHistoryLinks(entry),
+    ]),
+  );
 }
 
 function printable(value: unknown): string | null {

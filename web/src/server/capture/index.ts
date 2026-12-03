@@ -5,6 +5,8 @@ import type {
   CaptureExecutionStatus,
   CaptureMetrics,
   CaptureResponse,
+  CaptureRetrievalMethod,
+  HistoryLinkFallbackReason,
 } from '@/lib/capture-contract';
 import {
   assertDatabaseConfigured,
@@ -18,18 +20,71 @@ import {
   retrieveExecutionHistories,
   type JobMeta,
   type RetrievalOutcome,
+  type RetrievedExecution,
 } from '../genesys/ava';
+import { checkHistoryLink, downloadHistoryFromLink } from '../genesys/history-link';
 import { newBudget, type Identity } from '../genesys/http';
+import { currentGenesysIdentity } from '../genesys/oauth';
 import { logger } from '../logger';
 import { dedupeCaptureTriples, type CaptureTriple } from './helpers';
 
 const USER_IDENTITY: Identity = { kind: 'user' };
 
+async function archiveRetrieved(
+  event: CaptureTriple,
+  execution: RetrievedExecution,
+  method: CaptureRetrievalMethod,
+  apiCallsPerExecution: number,
+): Promise<CaptureExecutionResult> {
+  const trace = execution.trace ? parseTrace(execution.trace) : null;
+  let status: CaptureExecutionStatus;
+  if (execution.noHistory) status = 'no_history';
+  else if (trace) status = 'archived';
+  else status = 'download_failed';
+
+  const sessionId =
+    status === 'archived' || status === 'no_history'
+      ? await upsertCapturedSession({
+          executionId: execution.executionId,
+          flowId: trace?.flowId ?? event.flowId,
+          conversationId: trace?.conversationId ?? event.conversationId,
+          trace,
+          noHistory: execution.noHistory,
+        })
+      : undefined;
+
+  await upsertExecution({
+    executionId: execution.executionId,
+    flowId: trace?.flowId ?? event.flowId,
+    conversationId: trace?.conversationId ?? event.conversationId,
+    sessionId: sessionId ?? null,
+    retrievalStatus: execution.noHistory ? 'NO_HISTORY' : trace ? 'ARCHIVED' : 'DOWNLOAD_FAILED',
+    jobsStatusCode: execution.statusCode,
+    apiCallsPerExecution,
+    bytes: execution.bytes,
+    trace,
+    rawTrace: execution.trace,
+  });
+
+  return {
+    executionId: execution.executionId,
+    status,
+    jobsStatusCode: execution.statusCode,
+    retrievalMethod: method,
+    bytes: execution.bytes > 0 ? execution.bytes : undefined,
+    sessionId,
+  };
+}
+
 /**
- * Capture execution histories for event-supplied triples using the signed-in user's Genesys token.
+ * Archive execution histories for event-supplied pointers.
  *
- * Settled rows (ARCHIVED or NO_HISTORY) are skipped without spending Jobs budget. Transient Jobs or
- * download failures are recorded as DOWNLOAD_FAILED so a later retry can succeed.
+ * Each completion event carries a pre-signed link to its own history, so the default path costs no
+ * Platform API call. Only events without a usable link (absent, expired, foreign host, failed or
+ * mismatched download) go to the Jobs API, which costs at least two calls per batch of ten.
+ *
+ * Settled rows (ARCHIVED or NO_HISTORY) are skipped without spending anything. Transient failures
+ * are recorded as DOWNLOAD_FAILED so a later retry can succeed.
  */
 export async function captureExecutions(triples: CaptureTriple[]): Promise<CaptureResponse> {
   assertDatabaseConfigured();
@@ -61,22 +116,64 @@ export async function captureExecutions(triples: CaptureTriple[]): Promise<Captu
     }
   }
 
+  const linkFallbacks: Partial<Record<HistoryLinkFallbackReason, number>> = {};
+  let jobsQueue = toFetch;
+  let directDownloads = 0;
+
+  if (toFetch.some((triple) => triple.historyUri)) {
+    const regionHost = (await currentGenesysIdentity())?.regionHost ?? null;
+    const nowMs = Date.now();
+    const attempts = await Promise.all(
+      toFetch.map(async (triple) => {
+        if (!triple.historyUri) return { triple, download: null };
+        const checked = checkHistoryLink(triple, regionHost, nowMs);
+        return {
+          triple,
+          download: checked.ok ? await downloadHistoryFromLink(checked.url, triple) : checked,
+        };
+      }),
+    );
+
+    jobsQueue = [];
+    for (const { triple, download } of attempts) {
+      if (download?.ok) {
+        directDownloads += 1;
+        results.push(
+          await archiveRetrieved(
+            triple,
+            {
+              executionId: triple.executionId,
+              trace: download.trace,
+              bytes: download.bytes,
+              noHistory: false,
+              statusCode: null,
+            },
+            'event-uri',
+            0,
+          ),
+        );
+        continue;
+      }
+      if (download) linkFallbacks[download.reason] = (linkFallbacks[download.reason] ?? 0) + 1;
+      jobsQueue.push(triple);
+    }
+  }
+
   let outcomeJobs: JobMeta[] = [];
   let jobApiCalls = 0;
-  let apiCallsPerExecution: number | null = null;
 
-  if (toFetch.length > 0) {
-    const tripleByExecution = new Map(toFetch.map((triple) => [triple.executionId, triple]));
+  if (jobsQueue.length > 0) {
+    const tripleByExecution = new Map(jobsQueue.map((triple) => [triple.executionId, triple]));
     let outcome: RetrievalOutcome;
     try {
       outcome = await retrieveExecutionHistories(
-        toFetch.map((triple) => triple.executionId),
+        jobsQueue.map((triple) => triple.executionId),
         USER_IDENTITY,
         budget,
       );
     } catch (cause) {
       await Promise.all(
-        toFetch.map((event) =>
+        jobsQueue.map((event) =>
           upsertExecution({
             executionId: event.executionId,
             flowId: event.flowId,
@@ -95,53 +192,11 @@ export async function captureExecutions(triples: CaptureTriple[]): Promise<Captu
     }
     outcomeJobs = outcome.jobs;
     jobApiCalls = outcome.jobApiCalls;
-    apiCallsPerExecution = outcome.apiCallsPerExecution;
 
     for (const execution of outcome.executions) {
       const event = tripleByExecution.get(execution.executionId);
       if (!event) continue;
-
-      const trace = execution.trace ? parseTrace(execution.trace) : null;
-      let status: CaptureExecutionStatus;
-      if (execution.noHistory) status = 'no_history';
-      else if (trace) status = 'archived';
-      else status = 'download_failed';
-
-      const sessionId =
-        status === 'archived' || status === 'no_history'
-          ? await upsertCapturedSession({
-              executionId: execution.executionId,
-              flowId: trace?.flowId ?? event.flowId,
-              conversationId: trace?.conversationId ?? event.conversationId,
-              trace,
-              noHistory: execution.noHistory,
-            })
-          : undefined;
-
-      await upsertExecution({
-        executionId: execution.executionId,
-        flowId: trace?.flowId ?? event.flowId,
-        conversationId: trace?.conversationId ?? event.conversationId,
-        sessionId: sessionId ?? null,
-        retrievalStatus: execution.noHistory
-          ? 'NO_HISTORY'
-          : trace
-            ? 'ARCHIVED'
-            : 'DOWNLOAD_FAILED',
-        jobsStatusCode: execution.statusCode,
-        apiCallsPerExecution: outcome.apiCallsPerExecution,
-        bytes: execution.bytes,
-        trace,
-        rawTrace: execution.trace,
-      });
-
-      results.push({
-        executionId: execution.executionId,
-        status,
-        jobsStatusCode: execution.statusCode,
-        bytes: execution.bytes > 0 ? execution.bytes : undefined,
-        sessionId,
-      });
+      results.push(await archiveRetrieved(event, execution, 'jobs', outcome.apiCallsPerExecution));
     }
   }
 
@@ -149,6 +204,7 @@ export async function captureExecutions(triples: CaptureTriple[]): Promise<Captu
   const noHistory = results.filter((row) => row.status === 'no_history').length;
   const downloadFailed = results.filter((row) => row.status === 'download_failed').length;
   const skippedSettled = results.filter((row) => row.status === 'skipped_settled').length;
+  const apiCallsPerExecution = toFetch.length > 0 ? jobApiCalls / toFetch.length : null;
 
   const metrics: CaptureMetrics = {
     requested: triples.length,
@@ -158,6 +214,9 @@ export async function captureExecutions(triples: CaptureTriple[]): Promise<Captu
     archived,
     noHistory,
     downloadFailed,
+    directDownloads,
+    jobsFallback: jobsQueue.length,
+    linkFallbacks,
     apiCallsPerExecution,
     jobs: outcomeJobs,
     jobApiCalls,
@@ -180,6 +239,9 @@ export async function captureExecutions(triples: CaptureTriple[]): Promise<Captu
         deduped: duplicateExecutionIds.length,
         skippedSettled,
         downloadFailed,
+        directDownloads,
+        jobsFallback: jobsQueue.length,
+        linkFallbacks,
         jobs: outcomeJobs,
         jobApiCalls,
         byPath: budget.byPath,

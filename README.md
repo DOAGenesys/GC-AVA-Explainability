@@ -7,10 +7,10 @@ The repository contains two things — a **product**, and the **evidence** that 
 
 | | |
 |---|---|
-| **[`web/`](web/README.md)** | **The application.** A Next.js workspace that captures selected AVA flow executions in real time and retrieves full traces through the batched Jobs API. |
+| **[`web/`](web/README.md)** | **The application.** A Next.js workspace that captures selected AVA flow executions in real time and retrieves full traces through the pre-signed link each event carries, with the batched Jobs API as fallback. |
 | [`docs/validation-log.md`](docs/validation-log.md) | The measurement record. Every claim the application relies on, with the probe that established it. |
 | [`genesys-cloud-ava-explainability-at-scale-architecture.md`](genesys-cloud-ava-explainability-at-scale-architecture.md) | The original event-driven architecture, and where reality diverged from it. |
-| `collector/`, `infra/` | The always-on AWS backend: an EventBridge → SQS → Lambda collector that archives execution history through Jobs, and an hourly Reporting Turns sweep that persists every AVA session, which the web app reads through Vercel OIDC. |
+| `collector/`, `infra/` | The always-on AWS backend: an EventBridge → SQS → Lambda collector that archives execution history through the event's own link (Jobs as fallback), and an hourly Reporting Turns sweep that persists every AVA session, which the web app reads through Vercel OIDC. |
 | `harness/` | Python probes used to measure the platform ([`harness/README.md`](harness/README.md)). |
 
 ## Architecture at a glance
@@ -18,10 +18,11 @@ The repository contains two things — a **product**, and the **evidence** that 
 [![AVA Explainability technical architecture: Genesys Cloud pushes flow-execution events through an EventBridge partner bus, SQS and a collector Lambda that retrieves full execution history via the Jobs API into S3 and a DynamoDB manifest; an hourly sweep Lambda stores Reporting Turns tool usage in DynamoDB; the Next.js web app on Vercel reads both through Vercel OIDC and also captures live via Notifications WebSocket and on-demand Jobs.](docs/images/AVA%20Explainability%20Technical%20Architecture.png)](docs/images/AVA%20Explainability%20Technical%20Architecture.png)
 
 Two complementary paths. The **real-time path** turns each `v2.flows.instances.flow.{id}` event
-into a Jobs API retrieval of the full execution history, including tool inputs and outputs. That
-history exists only when the bot flow reaches an exit. The **hourly path** sweeps Reporting Turns,
-which records the tool calls on every AVA turn, including sessions that never exit, for about 10
-days. The resources are described in [The AWS backend](#the-aws-backend) and
+into a download of the full execution history, including tool inputs and outputs, through the
+pre-signed `executionHistoryUri` the event carries, at zero Platform API calls; events without a
+usable link fall back to the Jobs API. That history exists only when the bot flow reaches an exit.
+The **hourly path** sweeps Reporting Turns, which records the tool calls on every AVA turn,
+including sessions that never exit, for about 10 days. The resources are described in [The AWS backend](#the-aws-backend) and
 [`web/README.md`](web/README.md).
 
 **Start at [`web/README.md`](web/README.md)** for what the product does and how to run it.
@@ -32,13 +33,16 @@ The project began as an event-driven pipeline: subscribe to flow execution notif
 EventBridge, download the execution history each notification points at, archive it. Measuring the
 platform rather than assuming it produced three findings that reshaped the design.
 
-**Notifications carry the retrieval pointer, not AVA content.** Of 257 notification topics in the
+**Notifications now carry a link to the full history.** Of 257 notification topics in the
 validated org, 201 are deliverable over EventBridge, and none carries tool calls, guardrail outcomes
-or turn detail. `executionHistoryUri` is declared in the schema but was absent even on an AVA
-execution that reached its flow exit. However, `v2.flows.instances.flow.{id}` reliably supplies
-`executionId`, `flowId` and, for executions inside a conversation, `conversationId` (sessions driven
-through the bot-flow sessions API have none). That is enough to eliminate discovery and submit the
-execution directly to the Jobs API.
+or turn detail inline. `v2.flows.instances.flow.{id}` reliably supplies `executionId`, `flowId`
+and, for executions inside a conversation, `conversationId` (sessions driven through the bot-flow
+sessions API have none). Until December 2026 its declared `executionHistoryUri` was absent on every
+event (0 of 30, then again on an AVA execution that reached its flow exit), so every trace had to
+come from the Jobs API. Since the Architect release "Add Download URI to Execution History Event" it
+is populated: a pre-signed link, valid for 3600 seconds, served from the regional download host
+without a redirect or an Authorization header, and byte-identical to the Jobs export. A trace
+retrieved through it costs **zero Platform API calls**.
 
 **Execution history batches, and batching is worth 10x.** A job accepts **10** execution ids (11 is
 a hard `422`), costs **2 API calls**, and returns a download URI per entity served from a host that
@@ -58,8 +62,9 @@ status, latency) and the AVA's name and version. Measured on a session that neve
 turns and all 4 tool calls were returned. Tool inputs and outputs remain exclusive to execution
 history, and retention is about 10 days.
 
-The application therefore uses the notification as a zero-discovery trigger and batches the
-supplied execution IDs ten at a time for full-history retrieval. Interactive WebSocket capture
+The application therefore downloads each execution's history through the link its notification
+carries, and batches only the execution IDs whose events lack a usable link ten at a time for Jobs
+retrieval. Interactive WebSocket capture
 observes selected flows only while the browser page remains open, so the AWS stack provides the
 persistent, server-to-server path: the EventBridge collector archives every execution history, and
 an hourly sweep stores every AVA session's turns and tool outcomes before retention drops them.
@@ -89,14 +94,16 @@ variables.
 
 `collector/` and `infra/` implement the server-to-server side: a Genesys EventBridge integration, a
 partner event bus, SQS with a dead-letter queue, and a collector Lambda that retrieves execution
-history through Jobs (ten ids per job) into a versioned S3 Bronze bucket and a DynamoDB manifest,
-with alarms and cost controls. The validation gates were answered against it.
+history through the event's signed link, falling back to Jobs (ten ids per job) only when the link
+is missing, expired, off-region or serves a different execution, into a versioned S3 Bronze bucket
+and a DynamoDB manifest, with alarms and cost controls. The validation gates were answered against it.
 
 `infra/aws/turns.tf` adds the Reporting Turns sweep (`collector/turns_sweep.py`): hourly, per AVA
 flow, from a watermark, into `bronze/turns/` and the `ava-explain-turns` table, plus the Vercel
-OIDC provider and the read-only role the web app assumes. Genesys client credentials live in
-Secrets Manager (`ava-explain/genesys-oauth`), written by `scripts/push-genesys-credentials-to-aws.py`,
-which prints only lengths and the ARN. Collector tests: `python -m unittest discover -s collector/tests`.
+OIDC provider and the read-only role the web app assumes. Genesys client credentials live in an
+SSM Parameter Store SecureString (`/ava-explain/genesys-oauth`), written by
+`scripts/push-genesys-credentials-to-aws.py`, which prints only lengths, the name and the version.
+`pipeline_paused = true` in `terraform.tfvars` stops all processing without deleting anything. Collector tests: `python -m unittest discover -s collector/tests`.
 
 > [!IMPORTANT]
 > The EventBridge collector receives an org-wide firehose. The notification topic's `{id}` is not

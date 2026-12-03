@@ -1,4 +1,6 @@
-/** Pure validation, dedup, and batching helpers for the event-to-Jobs capture path. */
+/** Pure validation, dedup, and batching helpers for the event capture path. */
+
+import { HISTORY_URI_MAX_LENGTH } from '@/lib/notification-events';
 
 export const CAPTURE_MAX_TRIPLES = 10;
 export const CAPTURE_BATCH_SIZE = 10;
@@ -9,6 +11,9 @@ export interface CaptureTriple {
   executionId: string;
   flowId: string;
   conversationId: string;
+  /** The event's pre-signed history link. Never log or persist it. */
+  historyUri?: string;
+  historyUriExpiresAtMs?: number;
 }
 
 export function isCaptureUuid(value: string): boolean {
@@ -39,10 +44,23 @@ export function validateCaptureTriple(
   const conversationId = normalizeUuidField(record.conversationId, 'conversationId');
   if (typeof conversationId !== 'string') return { ok: false, error: conversationId.error };
 
-  return {
-    ok: true,
-    triple: { executionId, flowId, conversationId },
-  };
+  const triple: CaptureTriple = { executionId, flowId, conversationId };
+  // A malformed link only costs the Jobs fallback, so it is dropped rather than failing the batch.
+  if (
+    typeof record.historyUri === 'string' &&
+    record.historyUri.startsWith('https://') &&
+    record.historyUri.length <= HISTORY_URI_MAX_LENGTH
+  ) {
+    triple.historyUri = record.historyUri;
+    if (
+      typeof record.historyUriExpiresAtMs === 'number' &&
+      Number.isFinite(record.historyUriExpiresAtMs)
+    ) {
+      triple.historyUriExpiresAtMs = record.historyUriExpiresAtMs;
+    }
+  }
+
+  return { ok: true, triple };
 }
 
 export function validateCaptureRequest(
@@ -82,18 +100,24 @@ export function dedupeCaptureTriples(triples: CaptureTriple[]): {
   unique: CaptureTriple[];
   duplicateExecutionIds: string[];
 } {
-  const seen = new Set<string>();
+  const seen = new Map<string, CaptureTriple>();
   const unique: CaptureTriple[] = [];
   const duplicateExecutionIds: string[] = [];
 
   for (const triple of triples) {
     const key = triple.executionId.toLowerCase();
-    if (seen.has(key)) {
+    const kept = seen.get(key);
+    if (kept) {
       duplicateExecutionIds.push(triple.executionId);
+      if (!kept.historyUri && triple.historyUri) {
+        kept.historyUri = triple.historyUri;
+        kept.historyUriExpiresAtMs = triple.historyUriExpiresAtMs;
+      }
       continue;
     }
-    seen.add(key);
-    unique.push(triple);
+    const copy = { ...triple };
+    seen.set(key, copy);
+    unique.push(copy);
   }
 
   return { unique, duplicateExecutionIds };

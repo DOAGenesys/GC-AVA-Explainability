@@ -28,36 +28,23 @@ export default async function ToolsPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Execution intelligence"
         title="Tool performance"
-        description={
-          <>
-            Data action calls the AVA chose to make, over the last {WINDOW_DAYS} days. A
-            &ldquo;failure&rdquo; here means the call took its failure output path, which is what
-            the model actually saw - independent of whether the underlying HTTP request looked
-            healthy.
-          </>
-        }
+        description={`Data action calls your AVAs made in the last ${WINDOW_DAYS} days. A failure means the call took its failure path, which is what the AVA actually saw.`}
       />
 
       <div className="stack">
         <TechnicalAssets
-          summary="Tool evidence comes from downloadable execution history returned by the Jobs API, not from conversation or bot-flow analytics."
+          summary="Tool evidence comes from downloadable execution history, fetched through the link each flow event carries or through the Jobs API fallback, not from conversation or bot-flow analytics."
           assets={[
             {
               name: 'Notification pointer',
-              role: 'The flow topic supplies the execution ID needed to request the trace containing its data-action activity.',
-              reference: 'v2.flows.instances.flow.{id}',
+              role: 'The flow topic supplies the execution ID and a pre-signed link to the trace containing its data-action activity.',
+              reference: 'v2.flows.instances.flow.{id} · executionHistoryUri',
             },
             {
-              name: 'Bulk Jobs request',
-              role: 'Retrieves histories asynchronously in groups of up to 10 execution IDs rather than making one Platform API request per execution.',
-              reference: 'POST /api/v2/flows/instances/jobs · GET …/jobs/{jobId}',
-            },
-            {
-              name: 'Execution-history payload',
-              role: 'The per-execution download records tool name, timing, inputs, outputs, and the success or failure path selected by the AVA.',
-              reference: 'job result entity → downloadUri',
+              name: 'Execution history',
+              role: 'Records each tool’s name, timing, inputs, outputs, and the success or failure path the AVA took. Without a usable event link it is retrieved through Jobs, up to 10 executions per request.',
+              reference: 'executionHistoryUri · POST /api/v2/flows/instances/jobs',
             },
           ]}
         />
@@ -81,9 +68,8 @@ export default async function ToolsPage() {
 
         {tools.length === 0 ? (
           <Card>
-            <Empty title="No tool calls recorded yet">
-              Tool detail appears after Live capture receives a completed flow event and archives
-              its execution history.
+            <Empty title="No tool calls yet">
+              Tool calls appear once a live capture has archived a completed execution.
             </Empty>
           </Card>
         ) : (
