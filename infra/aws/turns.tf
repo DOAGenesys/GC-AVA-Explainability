@@ -95,8 +95,8 @@ data "aws_iam_policy_document" "turns_sweep" {
   statement {
     sid       = "ReadGenesysCredentials"
     effect    = "Allow"
-    actions   = ["secretsmanager:GetSecretValue"]
-    resources = [var.genesys_credentials_secret_arn]
+    actions   = ["ssm:GetParameter"]
+    resources = [local.genesys_credentials_parameter_arn]
   }
 }
 
@@ -132,7 +132,7 @@ resource "aws_lambda_function" "turns_sweep" {
       GENESYS_ORG_ID                = var.genesys_org_id
       GENESYS_API_HOST              = var.genesys_api_host
       GENESYS_LOGIN_HOST            = var.genesys_login_host
-      GENESYS_CREDENTIALS_SECRET_ID = var.genesys_credentials_secret_arn
+      GENESYS_CREDENTIALS_PARAMETER = var.genesys_credentials_parameter
       TURNS_EXTRA_FLOW_IDS          = join(",", var.turns_extra_flow_ids)
       LOG_LEVEL                     = "INFO"
     }
@@ -145,7 +145,7 @@ resource "aws_cloudwatch_event_rule" "turns_sweep" {
   name                = "${var.name_prefix}-turns-sweep"
   description         = "Pulls Bot Flow Reporting Turns for every AVA flow into durable storage"
   schedule_expression = var.turns_sweep_schedule
-  state               = var.enable_turns_sweep ? "ENABLED" : "DISABLED"
+  state               = var.enable_turns_sweep && !var.pipeline_paused ? "ENABLED" : "DISABLED"
 }
 
 resource "aws_cloudwatch_event_target" "turns_sweep" {
@@ -162,9 +162,15 @@ resource "aws_lambda_permission" "turns_sweep_schedule" {
   source_arn    = aws_cloudwatch_event_rule.turns_sweep.arn
 }
 
+moved {
+  from = aws_cloudwatch_metric_alarm.turns_sweep_errors
+  to   = aws_cloudwatch_metric_alarm.turns_sweep_errors[0]
+}
+
 # A failed run is recovered by the next one, but a sweep that keeps failing lets sessions age
 # out of the platform's retention unseen.
 resource "aws_cloudwatch_metric_alarm" "turns_sweep_errors" {
+  count               = local.alarm_count
   alarm_name          = "${var.name_prefix}-turns-sweep-errors"
   comparison_operator = "GreaterThanThreshold"
   threshold           = 0

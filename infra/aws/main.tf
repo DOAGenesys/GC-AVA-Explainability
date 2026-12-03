@@ -29,6 +29,13 @@ data "aws_caller_identity" "current" {}
 locals {
   partner_source_name = "aws.partner/genesys.com/cloud/${var.genesys_org_id}/${var.event_source_suffix}"
   bucket_name         = "${var.name_prefix}-bronze-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
+
+  genesys_credentials_parameter_arn = "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${var.genesys_credentials_parameter}"
+
+  # CloudWatch's 10 free alarms are counted per account per month across every region, so a plan
+  # made before var.alarms_enabled_from leaves them out rather than billing for the current month.
+  # A paused pipeline has nothing to alarm on, so it leaves them out too.
+  alarm_count = !var.pipeline_paused && timecmp(plantimestamp(), var.alarms_enabled_from) >= 0 ? 1 : 0
 }
 
 # Fails until Genesys has actually created the partner event source, which happens a few
@@ -202,6 +209,7 @@ resource "aws_cloudwatch_event_rule" "execution_history" {
   name           = "${var.name_prefix}-execution-history"
   event_bus_name = aws_cloudwatch_event_bus.genesys.name
   description    = "Flow instance execution history notifications carrying executionHistoryUri"
+  state          = var.pipeline_paused ? "DISABLED" : "ENABLED"
 
   event_pattern = jsonencode(merge(
     { "detail-type" = [{ prefix = "v2.flows.instances.flow" }] },
@@ -224,6 +232,7 @@ resource "aws_cloudwatch_event_rule" "all_events" {
   name           = "${var.name_prefix}-all-events"
   event_bus_name = aws_cloudwatch_event_bus.genesys.name
   description    = "Catch-all: logs every event on the Genesys partner bus for schema discovery"
+  state          = var.pipeline_paused ? "DISABLED" : "ENABLED"
 
   event_pattern = jsonencode({
     version = ["0"]
@@ -319,14 +328,15 @@ data "aws_iam_policy_document" "collector" {
     resources = [aws_dynamodb_table.manifest.arn]
   }
 
-  # The notification never carries content - executionHistoryUri was populated 0 of 30 times - so
-  # the collector must call the Jobs API itself, which means it needs Genesys credentials. Scoped
-  # to the one secret; the collector has no business reading any other.
+  # Most executions download through the event's executionHistoryUri with no credential, but an
+  # event without a usable link falls back to the Jobs API, which needs Genesys credentials. Scoped
+  # to the one parameter; the collector has no business reading any other. No kms:Decrypt: the
+  # AWS managed aws/ssm key already admits any principal allowed to read the parameter.
   statement {
     sid       = "ReadGenesysCredentials"
     effect    = "Allow"
-    actions   = ["secretsmanager:GetSecretValue"]
-    resources = [var.genesys_credentials_secret_arn]
+    actions   = ["ssm:GetParameter"]
+    resources = [local.genesys_credentials_parameter_arn]
   }
 }
 
@@ -368,7 +378,7 @@ resource "aws_lambda_function" "collector" {
       # are rejected with a bare 422, so this must not drift above 10.
       GENESYS_API_HOST              = var.genesys_api_host
       GENESYS_LOGIN_HOST            = var.genesys_login_host
-      GENESYS_CREDENTIALS_SECRET_ID = var.genesys_credentials_secret_arn
+      GENESYS_CREDENTIALS_PARAMETER = var.genesys_credentials_parameter
       JOBS_MAX_IDS                  = tostring(var.jobs_max_ids)
       JOBS_TIMEOUT_SECONDS          = tostring(var.lambda_timeout_seconds - 10)
     }
@@ -380,6 +390,7 @@ resource "aws_lambda_function" "collector" {
 resource "aws_lambda_event_source_mapping" "collector" {
   event_source_arn = aws_sqs_queue.collector.arn
   function_name    = aws_lambda_function.collector.arn
+  enabled          = !var.pipeline_paused
 
   batch_size                         = var.batch_size
   maximum_batching_window_in_seconds = 0
@@ -395,7 +406,18 @@ resource "aws_lambda_event_source_mapping" "collector" {
 
 # ---------------------------------------------------------------- alarms
 
+moved {
+  from = aws_cloudwatch_metric_alarm.dlq_not_empty
+  to   = aws_cloudwatch_metric_alarm.dlq_not_empty[0]
+}
+
+moved {
+  from = aws_cloudwatch_metric_alarm.queue_age
+  to   = aws_cloudwatch_metric_alarm.queue_age[0]
+}
+
 resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
+  count               = local.alarm_count
   alarm_name          = "${var.name_prefix}-dlq-not-empty"
   comparison_operator = "GreaterThanThreshold"
   threshold           = 0
@@ -415,6 +437,7 @@ resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
 # Queue age matters more than queue depth here: the signed URI expires, so a backlog is a
 # data-loss risk rather than just a latency problem.
 resource "aws_cloudwatch_metric_alarm" "queue_age" {
+  count               = local.alarm_count
   alarm_name          = "${var.name_prefix}-queue-age"
   comparison_operator = "GreaterThanThreshold"
   threshold           = var.queue_age_alarm_seconds

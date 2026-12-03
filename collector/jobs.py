@@ -1,8 +1,10 @@
 """Genesys Cloud flow-execution-history retrieval via the Jobs API, batched.
 
-This exists because the notification's `executionHistoryUri` field has never once been populated
-in this org - 0 of 30 observed events carried one - so the Jobs API is not a fallback path, it is
-the only retrieval path. See validation 2 and 6 in docs/validation-log.md.
+Since the December 2026 Architect release the notification's `executionHistoryUri` is populated,
+so the collector downloads through it first at zero API calls. This module is the fallback for
+events without a usable link, and the authenticated client the turns sweep shares. Before that
+release the link was absent on 0 of 30 observed events and this was the only retrieval path; see
+docs/validation-log.md.
 
 Two measured facts shape everything here:
 
@@ -43,9 +45,9 @@ JOB_TIMEOUT_S = float(os.environ.get("JOBS_TIMEOUT_SECONDS", "60"))
 
 API_HOST = os.environ.get("GENESYS_API_HOST", "api.mypurecloud.de")
 LOGIN_HOST = os.environ.get("GENESYS_LOGIN_HOST", "login.mypurecloud.de")
-CREDENTIALS_SECRET_ID = os.environ.get("GENESYS_CREDENTIALS_SECRET_ID", "")
+CREDENTIALS_PARAMETER = os.environ.get("GENESYS_CREDENTIALS_PARAMETER", "")
 
-_secrets = boto3.client("secretsmanager")
+_ssm = boto3.client("ssm")
 
 # Cached across invocations of the same execution environment. A client-credentials token lasts
 # considerably longer than a Lambda container, so minting one per invocation would add an
@@ -82,10 +84,12 @@ def _access_token() -> str:
     if _token["value"] and time.time() < _token["expiresAt"]:
         return _token["value"]
 
-    if not CREDENTIALS_SECRET_ID:
-        raise JobsUnavailable("GENESYS_CREDENTIALS_SECRET_ID is not configured")
+    if not CREDENTIALS_PARAMETER:
+        raise JobsUnavailable("GENESYS_CREDENTIALS_PARAMETER is not configured")
 
-    secret = json.loads(_secrets.get_secret_value(SecretId=CREDENTIALS_SECRET_ID)["SecretString"])
+    secret = json.loads(
+        _ssm.get_parameter(Name=CREDENTIALS_PARAMETER, WithDecryption=True)["Parameter"]["Value"]
+    )
     payload = urllib.parse.urlencode({
         "grant_type": "client_credentials",
         "client_id": secret["clientId"],

@@ -54,11 +54,11 @@ variable "batch_size" {
   description = <<-EOT
     SQS records per invocation, deliberately equal to the Jobs API's measured id ceiling.
 
-    Retrieval goes through the Jobs API because the notification never carries content, and a job
-    costs the same 2 API calls whether it carries 1 id or 10. So the SQS batch size IS the API
-    efficiency: at 10 the collector spends 0.2 API calls per execution, at 1 it spends 2. Raising
-    this above 10 does not help - the collector will still split at 10 - and lowering it multiplies
-    API load proportionally.
+    Events with a live executionHistoryUri cost no API call at any batch size. The rest fall back
+    to the Jobs API, where a job costs the same 2 API calls whether it carries 1 id or 10, so for
+    them the SQS batch size IS the API efficiency: at 10 the fallback spends 0.2 API calls per
+    execution, at 1 it spends 2. Raising this above 10 does not help - the collector will still
+    split at 10 - and lowering it multiplies fallback API load proportionally.
   EOT
   type        = number
   default     = 10
@@ -91,17 +91,25 @@ variable "genesys_login_host" {
   default     = "login.mypurecloud.de"
 }
 
-variable "genesys_credentials_secret_arn" {
+variable "genesys_credentials_parameter" {
   description = <<-EOT
-    ARN of a Secrets Manager secret holding {"clientId": "...", "clientSecret": "..."} for a
-    Genesys OAuth client-credentials grant with permission to read flow execution history.
+    Name of an SSM Parameter Store SecureString holding {"clientId": "...", "clientSecret": "..."}
+    for a Genesys OAuth client-credentials grant with permission to read flow execution history.
 
-    The collector needs this because retrieval is Jobs-based: the notification names an execution
-    but never carries its content, so archiving requires an authenticated API call back to
-    Genesys. The secret is created outside this stack so the credential never passes through
-    Terraform state.
+    The collector needs this for its Jobs fallback, used when an event has no usable
+    executionHistoryUri, and the turns sweep needs it for Reporting Turns. The parameter is written
+    outside this stack, by
+    scripts\push-genesys-credentials-to-aws.py, so the credential never passes through Terraform
+    state. Standard tier under the AWS managed aws/ssm key, which is free; Secrets Manager bills
+    $0.40 per secret per month with no free allowance.
   EOT
   type        = string
+  default     = "/ava-explain/genesys-oauth"
+
+  validation {
+    condition     = startswith(var.genesys_credentials_parameter, "/")
+    error_message = "A parameter name with a path must start with a slash."
+  }
 }
 
 variable "max_download_concurrency" {
@@ -145,6 +153,35 @@ variable "queue_age_alarm_seconds" {
 }
 
 # ------------------------------------------------------------------ cost controls
+
+variable "pipeline_paused" {
+  description = <<-EOT
+    Stops all processing while keeping every resource and everything already archived: both
+    partner-bus rules, the turns sweep schedule and the queue consumer are disabled, and the
+    alarms are left out. Set back to false and re-apply to resume.
+
+    Genesys still delivers events to the partner bus while paused, and EventBridge bills partner
+    events on arrival ($1 per million, no free allowance). Deactivate the Genesys EventBridge
+    integration as well to stop that charge entirely.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "alarms_enabled_from" {
+  description = <<-EOT
+    UTC instant, RFC 3339, from which an apply creates the alarms. Before it they are left out,
+    because November 2026 had already consumed almost all of the account's 10 free alarm-months
+    and any alarm past the tenth bills. Re-apply on or after this date to bring them back.
+  EOT
+  type        = string
+  default     = "2026-12-01T00:00:00Z"
+
+  validation {
+    condition     = can(timecmp(var.alarms_enabled_from, "2000-01-01T00:00:00Z"))
+    error_message = "alarms_enabled_from must be an RFC 3339 timestamp, e.g. 2026-12-01T00:00:00Z."
+  }
+}
 
 variable "enable_discovery_logging" {
   description = <<-EOT

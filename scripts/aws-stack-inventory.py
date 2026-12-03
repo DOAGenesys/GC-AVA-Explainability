@@ -17,13 +17,14 @@ PREFIX = "ava-explain"
 def report_stack_inventory() -> None:
     import boto3
 
-    secrets = boto3.client("secretsmanager")
+    # describe_parameters returns metadata only; values need get_parameter, which this never calls.
+    ssm = boto3.client("ssm")
     names = [
-        s["Name"]
-        for page in secrets.get_paginator("list_secrets").paginate()
-        for s in page.get("SecretList", [])
+        p["Name"]
+        for page in ssm.get_paginator("describe_parameters").paginate()
+        for p in page.get("Parameters", [])
     ]
-    print(f"secrets           : {len(names)} total")
+    print(f"parameters        : {len(names)} total")
     for name in names:
         if "genesys" in name.lower() or PREFIX in name.lower():
             print(f"  candidate       : {name}")

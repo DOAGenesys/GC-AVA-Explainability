@@ -1,13 +1,14 @@
-"""Copy the Genesys OAuth client credentials from an MCP config into AWS Secrets Manager.
+"""Copy the Genesys OAuth client credentials from an MCP config into SSM Parameter Store.
 
 The collector and the turns sweep authenticate with a client-credentials grant whose secret lives
-in Secrets Manager as {"clientId": ..., "clientSecret": ...}. This script moves the values from the
-AVA harness entry of a per-org mcp.json into that secret without them ever being printed.
+in a standard-tier SecureString parameter as {"clientId": ..., "clientSecret": ...}. This script
+moves the values from the AVA harness entry of a per-org mcp.json into that parameter without them
+ever being printed.
 
 Leak-proof by construction:
-  - the values are read into two local variables and used only to build the SecretString;
-  - output is an allowlist: key names, value lengths, presence, the secret name, its ARN, the
-    action taken and the habitat;
+  - the values are read into two local variables and used only to build the parameter value;
+  - output is an allowlist: key names, value lengths, presence, the parameter name, its version,
+    tier and the habitat;
   - every line is scrubbed against the loaded values before printing;
   - any exception prints only its type and line number.
 
@@ -29,7 +30,7 @@ import sys
 from pathlib import Path
 
 DEFAULT_MCP_CONFIG = os.environ.get("GENESYS_MCP_CONFIG")
-DEFAULT_SECRET_NAME = "ava-explain/genesys-oauth"
+DEFAULT_PARAMETER_NAME = "/ava-explain/genesys-oauth"
 CLIENT_ID_KEY = "GENESYS_CLIENT_ID"
 CLIENT_SECRET_KEY = "GENESYS_CLIENT_SECRET"
 
@@ -67,36 +68,35 @@ def load_client_credentials(mcp_config: Path, server_name: str) -> tuple[str, st
     return client_id, client_secret, habitat
 
 
-def store_secret(secret_name: str, secret_string: str) -> None:
+def store_parameter(parameter_name: str, parameter_value: str) -> None:
     import boto3
-    from botocore.exceptions import ClientError
 
     logging.getLogger("botocore").setLevel(logging.CRITICAL)
-    client = boto3.client("secretsmanager")
-    try:
-        described = client.describe_secret(SecretId=secret_name)
-        client.put_secret_value(SecretId=described["ARN"], SecretString=secret_string)
-        action, arn = "updated (new version)", described["ARN"]
-    except ClientError as exc:
-        if exc.response.get("Error", {}).get("Code") != "ResourceNotFoundException":
-            raise
-        created = client.create_secret(
-            Name=secret_name,
-            Description="Genesys Cloud OAuth client credentials for the AVA explainability collectors",
-            SecretString=secret_string,
-            Tags=[{"Key": "Project", "Value": "GC-AVA-Explainability"}],
-        )
-        action, arn = "created", created["ARN"]
-    print_scrubbed(f"  secret   : {secret_name}")
-    print_scrubbed(f"  action   : {action}")
-    print_scrubbed(f"  arn      : {arn}")
+    client = boto3.client("ssm")
+    # Standard tier only: free, where Advanced bills per parameter per month.
+    stored = client.put_parameter(
+        Name=parameter_name,
+        Description="Genesys Cloud OAuth client credentials for the AVA explainability collectors",
+        Value=parameter_value,
+        Type="SecureString",
+        Tier="Standard",
+        Overwrite=True,
+    )
+    client.add_tags_to_resource(
+        ResourceType="Parameter",
+        ResourceId=parameter_name,
+        Tags=[{"Key": "Project", "Value": "GC-AVA-Explainability"}],
+    )
+    print_scrubbed(f"  parameter: {parameter_name}")
+    print_scrubbed(f"  version  : {stored['Version']}")
+    print_scrubbed(f"  tier     : {stored.get('Tier', 'Standard')}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mcp-config", type=Path, default=DEFAULT_MCP_CONFIG)
     parser.add_argument("--server", default="ava-harness")
-    parser.add_argument("--secret-name", default=DEFAULT_SECRET_NAME)
+    parser.add_argument("--parameter-name", default=DEFAULT_PARAMETER_NAME)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
@@ -108,14 +108,14 @@ def main() -> int:
             print_scrubbed("  mcp config not found")
             return 1
         client_id, client_secret, habitat = load_client_credentials(args.mcp_config, args.server)
-        secret_string = json.dumps({"clientId": client_id, "clientSecret": client_secret})
+        parameter_value = json.dumps({"clientId": client_id, "clientSecret": client_secret})
         del client_id, client_secret
         print_scrubbed(f"  habitat  : {habitat or 'unknown'}")
         print_scrubbed("  payload  : keys clientId, clientSecret")
         if args.dry_run:
-            print_scrubbed(f"  dry run  : would write {args.secret_name}; no AWS call made")
+            print_scrubbed(f"  dry run  : would write {args.parameter_name}; no AWS call made")
             return 0
-        store_secret(args.secret_name, secret_string)
+        store_parameter(args.parameter_name, parameter_value)
         return 0
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, str) else "stopped"
