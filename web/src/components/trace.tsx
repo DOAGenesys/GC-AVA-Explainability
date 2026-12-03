@@ -1,3 +1,4 @@
+import { LocalTime } from './local-time';
 import { Pill, formatMs } from './ui';
 import type { NormalizedTraceItem, ParsedTrace } from '@/server/genesys/ava';
 
@@ -80,7 +81,9 @@ function TraceRow({ item, trace }: { item: NormalizedTraceItem; trace: ParsedTra
         {item.sincePreviousMs != null && item.sincePreviousMs > 0 ? (
           <span className="mono-id">+{formatMs(item.sincePreviousMs)}</span>
         ) : null}
-        <span className="tl-time">{item.at ? item.at.slice(11, 23) : '—'}</span>
+        <span className="tl-time">
+          <LocalTime value={item.at} format="time-ms" />
+        </span>
       </div>
 
       {calls.map((call) => (
@@ -109,7 +112,9 @@ export function ToolCallBlock({
           {call.latencyMs != null ? (
             <span className="mono-id">{formatMs(call.latencyMs)}</span>
           ) : null}
-          <span className="tl-time">{call.at ? call.at.slice(11, 23) : '—'}</span>
+          <span className="tl-time">
+            <LocalTime value={call.at} format="time-ms" />
+          </span>
         </div>
       ) : null}
 

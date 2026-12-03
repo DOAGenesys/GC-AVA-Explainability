@@ -40,7 +40,7 @@ only if it names the same `executionId` and `flowId`. The link is never logged o
 ## How capture works
 
 1. The user signs in with Genesys Cloud using Authorization Code + PKCE.
-2. In **Live capture**, the user adds one or many concrete flow IDs.
+2. On **Sessions**, the user adds one or many concrete flow IDs to the live capture.
 3. The server creates one authenticated Notifications channel.
 4. The browser subscribes to one `v2.flows.instances.flow.{id}` topic per selected flow.
 5. Each event is validated and deduplicated by `executionId`.
@@ -81,36 +81,48 @@ Only the Jobs fallback spends API calls, at the measured Jobs ceiling:
 
 Ten execution IDs are accepted; eleven receive a hard `422`. The application caps requests at ten
 and retains the existing bisect behavior for a rejected batch. Every capture run records how many
-executions came through the event link, how many fell back to Jobs and why, and the weighted calls
-per execution shown on the API budget page.
+executions came through the event link, how many fell back to Jobs and why, and the Platform API
+calls it spent; the capture panel shows the running total.
 
 Before retrieving anything, the server skips execution IDs already stored as `ARCHIVED` or
 `NO_HISTORY`, so duplicate notifications and repeated captures do not spend Genesys API budget.
 
 ## User experience
 
-The interface is deliberately lean: every page has a one-sentence header, actions appear only when
-they apply, and technical detail sits behind a disclosure. Navigation follows the workflow,
-Overview, Live capture, Sessions and Tools, with Coverage and API budget grouped under Health.
+The interface is deliberately lean: two pages, **Overview** and **Sessions**, a one-sentence header
+on each, actions only when they apply, and technical detail behind a disclosure.
 
-Live capture is two cards:
+**Sessions** is the single place to capture and investigate:
 
-- **Flows to capture**: a known-flow picker with "Add all", a paste box for flow IDs, removable flow
-  chips, the connection status and a single Start or Stop button;
-- **Executions**: archived, no-history, pending and API-call counts, a notification with a direct
-  link whenever a captured session becomes ready, and one row per event with its flow, status and
-  an "Open session" link. Each row's details hold copyable IDs and the event JSON.
+- **Live capture**: a known-flow picker with "Add all", a paste box for flow IDs, removable flow
+  chips, the connection status, a single Start or Stop button and a one-line tally of archived,
+  no-history, pending and API-call counts. A collapsed event log holds one row per notification
+  with its status, an "Open session" link, copyable IDs and the event JSON.
+- **Session list**: stored sessions plus the executions being captured right now. An execution
+  appears the moment its notification arrives, shows "Archiving…" and links to its session as soon
+  as the trace is stored; sessions captured in this browser are marked "New".
 
-"Retry failed" and "Archive now" appear only when something failed or is waiting for a Jobs batch.
-The page also keeps a navigation guard while unarchived pointers remain in the browser, and an
-in-memory event limit of 500 entries.
+Capture runs in the app shell rather than in a page, so it keeps listening while the user opens a
+session or the overview. A sidebar indicator shows that it is running, with archived and pending
+counts, from any page. Stopping capture or signing out first archives every pending execution, and
+closing the tab while capture runs or pointers are unarchived asks for confirmation. "Retry failed"
+and "Archive now" appear only when something failed or is waiting for a Jobs batch. The in-memory
+event limit is 500 entries.
 
-The overview, API budget and capture coverage pages read the resulting archive. The overview shows a
-three-step getting-started strip until the archive has its first trace. The Sessions view combines
-historical analytics rows with event-driven sessions projected from captured execution histories;
-the flow name opens the session. A captured session includes the flow exit, nested AVA conversation
-and tool evidence; channel and bot-session analytics classifications remain unknown because they
-are not part of execution history.
+Overview and Sessions refresh themselves every 10 seconds while the tab is visible, and right after
+the capture archives a session. A session page refreshes the same way until its trace arrives.
+Every timestamp is shown in the viewer's own time zone.
+
+A session page is the single pane for one conversation: its outcome, AVA, timing and a **Tools**
+summary (calls, failures and latency per tool), then the conversation with each tool call in place
+and expandable to its recorded inputs and outputs. Flow-level actions and the raw flow timeline sit
+in disclosures below. A captured session includes the flow exit, nested AVA conversation and tool
+evidence; channel and bot-session analytics classifications remain unknown because they are not
+part of execution history.
+
+The overview summarizes the last seven days and shows a three-step getting-started strip until the
+archive has its first trace. The retired `/live`, `/tools`, `/coverage` and `/budget` addresses
+redirect to Sessions or the overview.
 
 Every page carries a one-row **Genesys Cloud assets** disclosure that names the Genesys channel,
 notification topic, event history link, Jobs fallback and reporting turns relevant to that section.
@@ -119,9 +131,9 @@ Expanding it explains how those assets connect, with their API references.
 ## Important coverage boundary
 
 This is an interactive WebSocket capture surface. A topic is active only while a signed-in browser
-keeps the page open, and WebSocket topics require concrete flow IDs—wildcards are not supported.
-The coverage page therefore reports outcomes for **observed executions**, not an estimate of every
-execution in the org.
+keeps the app open, and WebSocket topics require concrete flow IDs—wildcards are not supported.
+Capture counts therefore describe **observed executions**, not an estimate of every execution in
+the org.
 
 Genesys only emits retrievable execution history for executions that terminate and are retained.
 An explicit Jobs `404` is stored as `NO_HISTORY` and never retried. Other failures remain retryable.
@@ -146,9 +158,10 @@ execution history. Tool inputs and outputs still exist only in execution history
 
 The web app reads the sweep with short-lived credentials from Vercel OIDC federation; the IAM role
 it assumes can only `Query` and `GetItem` the turns table. The Sessions page merges sweep sessions
-with stored ones (a session known only from reporting turns is labelled **Turn metadata**), the
-session page falls back to the turn conversation when no trace exists, and Capture coverage shows
-the sweep's per-flow health. Without the three `AVA_TURNS_*` variables the app runs unchanged.
+with stored ones (a session known only from reporting turns is labelled **Turn metadata**), and the
+session page falls back to the turn conversation and its tool calls when no trace exists. The
+session list reuses one sweep read for a minute, since the sweep writes hourly. Without the three
+`AVA_TURNS_*` variables the app runs unchanged.
 
 ## Security
 
@@ -207,8 +220,11 @@ npm run build
 ## Key files
 
 ```text
-src/app/(app)/live/page.tsx             Capture page
-src/components/notification-stream.tsx  Multi-flow WebSocket, queue and capture UX
+src/app/(app)/sessions/page.tsx         Sessions: live capture and the session list
+src/app/(app)/sessions/[sessionId]/     One session: outcome, tools and conversation
+src/components/capture-provider.tsx     App-wide WebSocket, queue and archive engine
+src/components/capture-panel.tsx        Flow picker, start and stop, tally and event log
+src/components/sessions-table.tsx       Stored and in-flight sessions
 src/components/technical-assets.tsx     Per-section capture lineage
 src/lib/notification-events.ts          Topic construction, event-pointer and history-link handling
 src/app/api/notifications/channel/      Authenticated channel creation
@@ -219,7 +235,8 @@ src/server/genesys/ava.ts               Jobs API fallback and execution trace pa
 src/server/db/index.ts                   Archive writes, capture metrics and reads
 src/server/db/schema.sql                 Postgres schema
 src/server/turns/store.ts                Turn sweep reader (DynamoDB via Vercel OIDC)
-src/lib/turn-evidence.ts                 Turn sweep parsing, session merge, coverage totals
+src/lib/turn-evidence.ts                 Turn sweep parsing and session merge
+src/lib/session-tools.ts                 Per-session tool summary from either source
 src/components/turn-evidence.tsx         Conversation view built from reporting turns
 ```
 

@@ -353,41 +353,30 @@ export async function recordCaptureRun(run: CaptureRunRecord): Promise<void> {
 
 export interface OverviewMetrics {
   sessions: number;
-  conversations: number;
   executionsArchived: number;
   executionsNoHistory: number;
   toolCalls: number;
   toolFailures: number;
   truncatedTraces: number;
-  apiCalls24h: number;
-  apiCallsPerExecution: number | null;
-  containmentRate: number | null;
 }
 
 export async function getOverviewMetrics(days: number): Promise<OverviewMetrics> {
   const { rows } = await sql<{
     sessions: string;
-    conversations: string;
     archived: string;
     no_history: string;
     tool_calls: string;
     tool_failures: string;
     truncated: string;
-    api_calls: string;
-    calls_per_execution: string | null;
-    contained: string;
   }>`
-    WITH window_sessions AS (
-      SELECT * FROM ava_sessions WHERE date_created > now() - (${days} || ' days')::interval
-    ),
-    capture_execution_ids AS (
+    WITH capture_execution_ids AS (
       SELECT DISTINCT jsonb_array_elements_text(detail->'executionIds') AS execution_id
       FROM ingest_runs
       WHERE kind = 'capture' AND jsonb_typeof(detail->'executionIds') = 'array'
     )
     SELECT
-      (SELECT count(*) FROM window_sessions) AS sessions,
-      (SELECT count(DISTINCT conversation_id) FROM window_sessions) AS conversations,
+      (SELECT count(*) FROM ava_sessions
+        WHERE date_created > now() - (${days} || ' days')::interval) AS sessions,
       (SELECT count(*) FROM ava_executions
         WHERE retrieval_status = 'ARCHIVED'
           AND execution_id IN (SELECT execution_id FROM capture_execution_ids)
@@ -413,48 +402,18 @@ export async function getOverviewMetrics(days: number): Promise<OverviewMetrics>
       (SELECT count(*) FROM ava_executions
         WHERE truncated
           AND execution_id IN (SELECT execution_id FROM capture_execution_ids)
-          AND first_seen_at > now() - (${days} || ' days')::interval) AS truncated,
-      (SELECT coalesce(sum(api_calls), 0) FROM ingest_runs
-        WHERE kind = 'capture' AND started_at > now() - interval '24 hours') AS api_calls,
-      -- Weighted by executions fetched: link-only runs cost zero, and a plain average of per-run
-      -- ratios would let one single-id Jobs run outweigh a hundred free downloads.
-      (SELECT round(sum(api_calls)::numeric / nullif(sum(executions_discovered), 0), 3)
-        FROM ingest_runs
-        WHERE kind = 'capture' AND executions_discovered > 0
-          AND started_at > now() - (${days} || ' days')::interval) AS calls_per_execution,
-      (SELECT count(*) FROM window_sessions
-        WHERE bot_result_category IN ('Containment', 'Contained')) AS contained
+          AND first_seen_at > now() - (${days} || ' days')::interval) AS truncated
   `;
 
   const row = rows[0];
-  const sessions = Number(row?.sessions ?? 0);
   return {
-    sessions,
-    conversations: Number(row?.conversations ?? 0),
+    sessions: Number(row?.sessions ?? 0),
     executionsArchived: Number(row?.archived ?? 0),
     executionsNoHistory: Number(row?.no_history ?? 0),
     toolCalls: Number(row?.tool_calls ?? 0),
     toolFailures: Number(row?.tool_failures ?? 0),
     truncatedTraces: Number(row?.truncated ?? 0),
-    apiCalls24h: Number(row?.api_calls ?? 0),
-    apiCallsPerExecution: row?.calls_per_execution ? Number(row.calls_per_execution) : null,
-    containmentRate: sessions > 0 ? Number(row?.contained ?? 0) / sessions : null,
   };
-}
-
-export interface OutcomeSlice {
-  category: string;
-  count: number;
-}
-
-export async function getOutcomeBreakdown(days: number): Promise<OutcomeSlice[]> {
-  const { rows } = await sql<{ category: string | null; count: string }>`
-    SELECT bot_result_category AS category, count(*) AS count
-    FROM ava_sessions
-    WHERE date_created > now() - (${days} || ' days')::interval
-    GROUP BY 1 ORDER BY 2 DESC
-  `;
-  return rows.map((r) => ({ category: r.category ?? 'Unclassified', count: Number(r.count) }));
 }
 
 export interface ToolStat {
@@ -515,7 +474,61 @@ export interface SessionRow {
   executionId: string | null;
   retrievalStatus: string | null;
   toolCallCount: number;
+  toolFailureCount: number;
   source: 'analytics' | 'capture';
+}
+
+interface TraceListSummary {
+  flowName: string | null;
+  flowExitReason: string | null;
+  avaTurnCount: number;
+}
+
+/**
+ * The few trace facts the session list shows, per execution and trace size.
+ *
+ * Sessions auto-refresh, and loading every listed trace on each refresh would move megabytes
+ * from Postgres to count turns, so each stored trace is parsed once per server instance.
+ */
+const traceListSummaries = new Map<string, TraceListSummary>();
+const TRACE_LIST_SUMMARY_LIMIT = 2_000;
+
+async function loadTraceListSummaries(
+  executions: { executionId: string; bytes: number }[],
+): Promise<Map<string, TraceListSummary>> {
+  const cacheKey = (execution: { executionId: string; bytes: number }) =>
+    `${execution.executionId}|${execution.bytes}`;
+  const missing = executions.filter((execution) => !traceListSummaries.has(cacheKey(execution)));
+  if (missing.length > 0) {
+    const { rows } = await sql<{ execution_id: string; bytes: number; trace: unknown }>`
+      SELECT execution_id, bytes, trace
+      FROM ava_executions
+      WHERE execution_id IN (
+        SELECT jsonb_array_elements_text(${JSON.stringify(missing.map((e) => e.executionId))}::jsonb)
+      )
+    `;
+    for (const row of rows) {
+      const trace = parseStoredTrace(row.trace);
+      if (traceListSummaries.size >= TRACE_LIST_SUMMARY_LIMIT) {
+        const oldest = traceListSummaries.keys().next().value;
+        if (oldest !== undefined) traceListSummaries.delete(oldest);
+      }
+      traceListSummaries.set(
+        cacheKey({ executionId: row.execution_id, bytes: Number(row.bytes) }),
+        {
+          flowName: trace?.flowName ?? null,
+          flowExitReason: trace?.flowExitReason ?? null,
+          avaTurnCount: trace?.avaTurns.length ?? 0,
+        },
+      );
+    }
+  }
+  return new Map(
+    executions.flatMap((execution) => {
+      const summary = traceListSummaries.get(cacheKey(execution));
+      return summary ? [[execution.executionId, summary] as const] : [];
+    }),
+  );
 }
 
 export async function listSessions(days: number, limit: number): Promise<SessionRow[]> {
@@ -531,7 +544,9 @@ export async function listSessions(days: number, limit: number): Promise<Session
     execution_id: string | null;
     retrieval_status: string | null;
     tool_call_count: string | null;
-    trace: unknown;
+    tool_failure_count: string | null;
+    has_trace: boolean | null;
+    bytes: string | null;
     source: 'analytics' | 'capture';
   }>`
     WITH capture_execution_ids AS (
@@ -543,7 +558,7 @@ export async function listSessions(days: number, limit: number): Promise<Session
       SELECT s.session_id, s.flow_id, coalesce(f.name, e.flow_name) AS flow_name,
              s.conversation_id, s.bot_result, s.bot_result_category, s.date_created,
              0::bigint AS turn_count,
-             e.execution_id, e.retrieval_status, e.tool_call_count, e.trace,
+             e.execution_id, e.retrieval_status, e.tool_call_count, e.has_trace, e.bytes,
              CASE
                WHEN s.bot_result_category = 'Execution capture' THEN 'capture'
                ELSE 'analytics'
@@ -551,7 +566,8 @@ export async function listSessions(days: number, limit: number): Promise<Session
       FROM ava_sessions s
       LEFT JOIN ava_flows f ON f.flow_id = s.flow_id
       LEFT JOIN LATERAL (
-        SELECT execution_id, flow_name, retrieval_status, tool_call_count, trace
+        SELECT execution_id, flow_name, retrieval_status, tool_call_count, bytes,
+               trace IS NOT NULL AS has_trace
         FROM ava_executions x
         WHERE x.conversation_id = s.conversation_id
         ORDER BY
@@ -568,7 +584,7 @@ export async function listSessions(days: number, limit: number): Promise<Session
              NULL::text AS bot_result, NULL::text AS bot_result_category,
              coalesce(e.start_date_time, e.first_seen_at) AS date_created,
              0::bigint AS turn_count, e.execution_id, e.retrieval_status, e.tool_call_count,
-             e.trace, 'capture'::text AS source
+             e.trace IS NOT NULL AS has_trace, e.bytes, 'capture'::text AS source
       FROM ava_executions e
       LEFT JOIN ava_flows f ON f.flow_id = e.flow_id
       WHERE e.execution_id IN (SELECT execution_id FROM capture_execution_ids)
@@ -585,7 +601,11 @@ export async function listSessions(days: number, limit: number): Promise<Session
              )
         )
     )
-    SELECT * FROM (
+    SELECT sessions.*,
+           (SELECT count(*) FROM ava_tool_calls t
+             WHERE t.execution_id = sessions.execution_id AND NOT t.succeeded
+           ) AS tool_failure_count
+    FROM (
       SELECT * FROM analytics_sessions
       UNION ALL
       SELECT * FROM captured_sessions
@@ -593,8 +613,15 @@ export async function listSessions(days: number, limit: number): Promise<Session
     ORDER BY date_created DESC
     LIMIT ${limit}
   `;
+  const summaries = await loadTraceListSummaries(
+    rows.flatMap((row) =>
+      row.execution_id && row.has_trace
+        ? [{ executionId: row.execution_id, bytes: Number(row.bytes ?? 0) }]
+        : [],
+    ),
+  );
   return rows.map((row) => {
-    const trace = parseStoredTrace(row.trace);
+    const trace = row.execution_id ? summaries.get(row.execution_id) : undefined;
     return {
       sessionId: row.session_id,
       flowId: row.flow_id,
@@ -607,148 +634,14 @@ export async function listSessions(days: number, limit: number): Promise<Session
       botResultCategory:
         row.bot_result_category ?? (row.source === 'capture' ? 'Execution capture' : null),
       dateCreated: row.date_created,
-      turnCount: Math.max(Number(row.turn_count), trace?.avaTurns.length ?? 0),
+      turnCount: Math.max(Number(row.turn_count), trace?.avaTurnCount ?? 0),
       executionId: row.execution_id,
       retrievalStatus: row.retrieval_status,
       toolCallCount: Number(row.tool_call_count ?? 0),
+      toolFailureCount: Number(row.tool_failure_count ?? 0),
       source: row.source,
     };
   });
-}
-
-export interface CaptureCoverageReport {
-  observed: number;
-  archived: number;
-  noHistory: number;
-  failed: number;
-  truncated: number;
-  byFlow: {
-    flowId: string;
-    flowName: string | null;
-    observed: number;
-    archived: number;
-    noHistory: number;
-    failed: number;
-  }[];
-}
-
-/** Retrieval outcomes for executions actually observed by live capture; no unseen denominator. */
-export async function getCaptureCoverage(days: number): Promise<CaptureCoverageReport> {
-  const { rows } = await sql<{
-    flow_id: string | null;
-    flow_name: string | null;
-    observed: string;
-    archived: string;
-    no_history: string;
-    failed: string;
-    truncated: string;
-  }>`
-    WITH capture_execution_ids AS (
-      SELECT DISTINCT jsonb_array_elements_text(detail->'executionIds') AS execution_id
-      FROM ingest_runs
-      WHERE kind = 'capture' AND jsonb_typeof(detail->'executionIds') = 'array'
-    )
-    SELECT flow_id, max(flow_name) AS flow_name, count(*) AS observed,
-           count(*) FILTER (WHERE retrieval_status = 'ARCHIVED') AS archived,
-           count(*) FILTER (WHERE retrieval_status = 'NO_HISTORY') AS no_history,
-           count(*) FILTER (WHERE retrieval_status = 'DOWNLOAD_FAILED') AS failed,
-           count(*) FILTER (WHERE truncated) AS truncated
-    FROM ava_executions
-    WHERE first_seen_at > now() - (${days} || ' days')::interval
-      AND execution_id IN (SELECT execution_id FROM capture_execution_ids)
-    GROUP BY flow_id
-    ORDER BY count(*) DESC, flow_id
-  `;
-
-  const byFlow = rows.map((row) => ({
-    flowId: row.flow_id ?? 'unknown',
-    flowName: row.flow_name,
-    observed: Number(row.observed),
-    archived: Number(row.archived),
-    noHistory: Number(row.no_history),
-    failed: Number(row.failed),
-  }));
-
-  return {
-    observed: byFlow.reduce((sum, row) => sum + row.observed, 0),
-    archived: byFlow.reduce((sum, row) => sum + row.archived, 0),
-    noHistory: byFlow.reduce((sum, row) => sum + row.noHistory, 0),
-    failed: byFlow.reduce((sum, row) => sum + row.failed, 0),
-    truncated: rows.reduce((sum, row) => sum + Number(row.truncated), 0),
-    byFlow,
-  };
-}
-
-/** Which of these conversations already have a full execution trace in this app's archive. */
-export async function listArchivedConversationIds(conversationIds: string[]): Promise<Set<string>> {
-  if (conversationIds.length === 0) return new Set();
-  const { rows } = await sql<{ conversation_id: string }>`
-    SELECT DISTINCT conversation_id
-    FROM ava_executions
-    WHERE retrieval_status = 'ARCHIVED'
-      AND conversation_id IN (
-        SELECT jsonb_array_elements_text(${JSON.stringify(conversationIds)}::jsonb)
-      )
-  `;
-  return new Set(rows.map((row) => row.conversation_id));
-}
-
-export interface CaptureRunRow {
-  id: number;
-  kind: string;
-  startedAt: string;
-  durationMs: number;
-  ok: boolean;
-  apiCalls: number;
-  rateLimited: number;
-  executionsFetched: number;
-  executionsRetrieved: number;
-  executionsNoHistory: number;
-  /** Retrieved through the event's own link; null for runs recorded before that path existed. */
-  directDownloads: number | null;
-  apiCallsPerExecution: number | null;
-  error: string | null;
-}
-
-export async function listCaptureRuns(limit: number): Promise<CaptureRunRow[]> {
-  const { rows } = await sql<{
-    id: number;
-    kind: string;
-    started_at: string;
-    duration_ms: number;
-    ok: boolean;
-    api_calls: number;
-    rate_limited: number;
-    executions_discovered: number;
-    executions_retrieved: number;
-    executions_no_history: number;
-    direct_downloads: string | null;
-    api_calls_per_execution: string | null;
-    error: string | null;
-  }>`
-    SELECT id, kind, started_at, duration_ms, ok, api_calls, rate_limited, executions_discovered,
-           executions_retrieved, executions_no_history, detail->>'directDownloads' AS direct_downloads,
-           api_calls_per_execution, error
-    FROM ingest_runs
-    WHERE kind = 'capture'
-    ORDER BY started_at DESC
-    LIMIT ${limit}
-  `;
-  return rows.map((r) => ({
-    id: r.id,
-    kind: r.kind,
-    startedAt: r.started_at,
-    durationMs: r.duration_ms,
-    ok: r.ok,
-    apiCalls: r.api_calls,
-    rateLimited: r.rate_limited,
-    executionsFetched: r.executions_discovered,
-    executionsRetrieved: r.executions_retrieved,
-    executionsNoHistory: r.executions_no_history,
-    directDownloads: r.direct_downloads === null ? null : Number(r.direct_downloads),
-    apiCallsPerExecution: r.api_calls_per_execution ? Number(r.api_calls_per_execution) : null,
-    error: r.error,
-  }));
 }
 
 export interface ExecutionDetail {

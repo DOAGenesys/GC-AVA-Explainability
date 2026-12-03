@@ -5,8 +5,6 @@ import {
   isToolFailure,
   mergeTurnSessions,
   parseStoredTurns,
-  summarizeSweep,
-  toSweepFlowStatus,
   toTurnSession,
   toTurnSessionSummary,
   type SessionListRow,
@@ -69,8 +67,10 @@ function row(overrides: Partial<Omit<SessionListRow, 'turnEvidence'>>) {
     botResultCategory: null,
     dateCreated: '2026-10-26T09:00:00.000Z',
     turnCount: 0,
+    executionId: null,
     retrievalStatus: 'ARCHIVED',
     toolCallCount: 0,
+    toolFailureCount: 0,
     source: 'analytics' as const,
     ...overrides,
   };
@@ -117,18 +117,6 @@ describe('stored item mapping', () => {
     expect(session && describeSessionEnd(session)).toBe('Exit · Completed');
   });
 
-  it('maps sweep status items', () => {
-    expect(toSweepFlowStatus({ flowName: 'x' })).toBeNull();
-    expect(
-      toSweepFlowStatus({ flowId: 'f-1', lastRunComplete: true, lastRunTurns: 3 }),
-    ).toMatchObject({
-      flowId: 'f-1',
-      lastRunComplete: true,
-      lastRunTurns: 3,
-      lastError: null,
-    });
-  });
-
   it('treats only reported non-success statuses as tool failures', () => {
     expect(firstTurn().toolCalls.map(isToolFailure)).toEqual([false, true]);
   });
@@ -144,6 +132,15 @@ describe('mergeTurnSessions', () => {
     expect(merged).toHaveLength(2);
     expect(merged.every((r) => r.turnEvidence)).toBe(true);
     expect(merged.find((r) => r.sessionId === 'a-2')?.turnCount).toBe(6);
+  });
+
+  it('keeps the higher tool failure count from either source', () => {
+    const merged = mergeTurnSessions(
+      [row({ sessionId: 's-1', toolFailureCount: 1 }), row({ sessionId: 's-2' })],
+      [summary({ toolFailureCount: 0 }), summary({ sessionId: 's-2', toolFailureCount: 2 })],
+      10,
+    );
+    expect(merged.map((r) => r.toolFailureCount)).toEqual([1, 2]);
   });
 
   it('adds sessions known only from reporting turns, newest first, within the limit', () => {
@@ -163,48 +160,8 @@ describe('mergeTurnSessions', () => {
     expect(merged[0]).toMatchObject({
       source: 'turns',
       botResult: 'No exit reported',
+      executionId: null,
       retrievalStatus: null,
-    });
-  });
-});
-
-describe('summarizeSweep', () => {
-  it('counts sessions without a full trace and flows needing attention', () => {
-    const result = summarizeSweep(
-      [summary({}), summary({ sessionId: 's-2', conversationId: 'c-2', toolFailureCount: 1 })],
-      [
-        {
-          flowId: 'f-1',
-          flowName: null,
-          lastRunAt: '2026-10-26T12:00:00.000Z',
-          watermark: null,
-          lastRunComplete: true,
-          lastRunTurns: 1,
-          lastRunSessions: 1,
-          lastError: null,
-        },
-        {
-          flowId: 'f-2',
-          flowName: null,
-          lastRunAt: '2026-10-26T11:00:00.000Z',
-          watermark: null,
-          lastRunComplete: false,
-          lastRunTurns: 0,
-          lastRunSessions: 0,
-          lastError: 'reporting turns returned 400',
-        },
-      ],
-      new Set(['c-1']),
-    );
-    expect(result).toMatchObject({
-      sessions: 2,
-      turns: 8,
-      withoutTrace: 1,
-      toolCalls: 4,
-      toolFailures: 1,
-      flows: 2,
-      flowsWithIssues: 1,
-      lastRunAt: '2026-10-26T12:00:00.000Z',
     });
   });
 });

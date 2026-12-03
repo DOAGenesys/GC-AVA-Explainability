@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { AutoRefresh } from '@/components/auto-refresh';
 import { ToolBars } from '@/components/charts';
 import { DataTable } from '@/components/data-table';
 import { PageHeader } from '@/components/page-header';
@@ -31,11 +32,7 @@ export default async function DashboardPage() {
       <PageHeader
         title="Overview"
         description={`What your AVAs did in the last ${WINDOW_DAYS} days, from their full execution traces.`}
-        action={
-          <Link className="btn-link-primary" href="/live">
-            Start live capture
-          </Link>
-        }
+        action={<AutoRefresh renderedAt={new Date().toISOString()} />}
       />
 
       <div className="stack">
@@ -77,21 +74,26 @@ export default async function DashboardPage() {
               <strong>Explain</strong>
               <p>Review every session, tool call and outcome here.</p>
             </div>
-            <Link href="/live">
+            <Link href="/sessions">
               <span aria-hidden="true">●</span>
-              Start live capture
+              Start capturing
             </Link>
           </div>
         ) : null}
 
         <div className="grid grid-kpi">
           <Kpi
+            label="Sessions"
+            value={metrics.sessions.toLocaleString()}
+            note={`Last ${WINDOW_DAYS} days`}
+          />
+          <Kpi
             label="Full traces"
             value={metrics.executionsArchived.toLocaleString()}
             note={
               metrics.truncatedTraces > 0
                 ? `${metrics.truncatedTraces.toLocaleString()} truncated by Genesys`
-                : `Last ${WINDOW_DAYS} days`
+                : 'Complete execution history'
             }
           />
           <Kpi
@@ -105,27 +107,19 @@ export default async function DashboardPage() {
             value={metrics.executionsNoHistory.toLocaleString()}
             note="Genesys kept no trace"
           />
-          <Kpi
-            label="API calls, 24h"
-            value={metrics.apiCalls24h.toLocaleString()}
-            note={
-              metrics.apiCallsPerExecution != null
-                ? `${metrics.apiCallsPerExecution.toFixed(2)} per execution`
-                : 'Trace downloads are free'
-            }
-          />
         </div>
 
         <Card
           title="Tool activity"
-          subtitle="Data action calls from captured traces"
-          action={<Link href="/tools">All tools</Link>}
+          subtitle="Data action calls from captured traces. Open a session for each call in context."
+          action={<Link href="/sessions">Sessions</Link>}
         >
           {tools.length > 0 ? (
             <ToolBars data={tools.slice(0, 12)} />
           ) : (
             <Empty title="No tool calls yet">
-              Start a live capture and complete one of its flows. Its tool calls appear here.
+              Start a capture on the Sessions page and complete one of its flows. Its tool calls
+              appear here.
             </Empty>
           )}
         </Card>

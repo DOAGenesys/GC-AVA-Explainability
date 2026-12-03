@@ -19,23 +19,23 @@ describe('buildSessionTimeline', () => {
     expect(timeline.source).toBe('trace');
 
     const compact = timeline.events.map((event) =>
-      event.kind === 'tool' ? `tool:${event.call.toolName}` : `${event.kind}:${event.turnLabel}`,
+      event.kind === 'tool' ? `tool:${event.call.toolName}` : event.kind,
     );
     expect(compact).toEqual([
-      'ava:1',
-      'customer:2',
+      'ava',
+      'customer',
       'tool:lookup_service_ticket',
-      'ava:3',
-      'customer:4',
+      'ava',
+      'customer',
       'tool:get_site_access_window',
-      'ava:5',
-      'customer:6',
+      'ava',
+      'customer',
       'tool:list_engineer_slots',
-      'ava:7',
-      'customer:8',
-      'ava:9',
-      'customer:10',
-      'ava:11',
+      'ava',
+      'customer',
+      'ava',
+      'customer',
+      'ava',
     ]);
   });
 

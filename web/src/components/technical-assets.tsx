@@ -27,7 +27,14 @@ export function TechnicalAssets({
         <span className="technical-assets-toggle" aria-hidden="true" />
       </summary>
       <p>{summary}</p>
-      <div className="technical-asset-list">
+      <div
+        className="technical-asset-list"
+        style={
+          {
+            '--asset-columns': assets.length <= 4 ? assets.length : Math.ceil(assets.length / 2),
+          } as React.CSSProperties
+        }
+      >
         {assets.map((asset, index) => (
           <dl className="technical-asset" key={`${asset.name}-${asset.reference ?? index}`}>
             <dt>{asset.name}</dt>

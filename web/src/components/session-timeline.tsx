@@ -1,26 +1,16 @@
+import { LocalTime } from './local-time';
 import { ToolCallBlock } from './trace';
 import { Empty, Pill, formatMs } from './ui';
-import type {
-  SessionTimeline,
-  SessionTimelineEvent,
-  ToolAssociation,
-} from '@/lib/session-timeline';
+import type { SessionTimeline, SessionTimelineEvent } from '@/lib/session-timeline';
 import type { ToolCall } from '@/server/genesys/ava';
 
-function timeLabel(value: string | null): string | null {
-  if (!value) return null;
-  const parsed = Date.parse(value);
-  if (!Number.isFinite(parsed)) return null;
-  return new Date(parsed).toLocaleTimeString(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
+type ToolPlacement = 'conversation' | 'unplaced' | 'flow';
 
-function associationLabel(value: ToolAssociation): string {
-  return value === 'trace-native' ? 'Trace-native link' : 'Trace link';
-}
+const TOOL_KICKER: Record<ToolPlacement, string> = {
+  conversation: 'AVA tool call',
+  unplaced: 'Not linked to a message',
+  flow: 'Flow action',
+};
 
 function MessageEvent({
   event,
@@ -36,11 +26,7 @@ function MessageEvent({
       <div className="message-wrap">
         <div className="message-meta">
           <strong>{isCustomer ? 'Customer' : 'AVA'}</strong>
-          <span>Turn {event.turnLabel}</span>
-          {event.action ? <span>{event.action}</span> : null}
-          {event.actionResult ? <Pill tone="neutral">{event.actionResult}</Pill> : null}
-          {event.source === 'trace' ? <Pill tone="info">Execution trace</Pill> : null}
-          {timeLabel(event.at) ? <time>{timeLabel(event.at)}</time> : null}
+          {event.at ? <LocalTime value={event.at} format="time" /> : null}
         </div>
         <div className="message-bubble">{event.text}</div>
       </div>
@@ -48,19 +34,11 @@ function MessageEvent({
   );
 }
 
-function ToolEvent({
-  call,
-  turnLabel,
-  association,
-  unplaced = false,
-}: {
-  call: ToolCall;
-  turnLabel?: number;
-  association?: ToolAssociation;
-  unplaced?: boolean;
-}) {
+function ToolEvent({ call, placement }: { call: ToolCall; placement: ToolPlacement }) {
   return (
-    <article className={`conversation-event tool-event${unplaced ? ' is-unplaced' : ''}`}>
+    <article
+      className={`conversation-event tool-event${placement === 'conversation' ? '' : ' is-unplaced'}`}
+    >
       <div className="event-rail" aria-hidden="true">
         <span className="tool-node">
           <svg viewBox="0 0 24 24" fill="none">
@@ -71,18 +49,13 @@ function ToolEvent({
       <details className="tool-card">
         <summary>
           <span className="tool-summary-copy">
-            <span className="tool-kicker">
-              {unplaced ? 'Unlinked tool call' : `Triggered by customer turn ${turnLabel}`}
-            </span>
+            <span className="tool-kicker">{TOOL_KICKER[placement]}</span>
             <strong>{call.toolName}</strong>
           </span>
           <span className="tool-summary-meta">
             <Pill tone={call.succeeded ? 'good' : 'bad'}>
               {call.succeeded ? 'Success' : 'Failure'}
             </Pill>
-            {association ? (
-              <span className="association">{associationLabel(association)}</span>
-            ) : null}
             {call.latencyMs != null ? (
               <span className="mono-id">{formatMs(call.latencyMs)}</span>
             ) : null}
@@ -102,66 +75,25 @@ function ToolEvent({
 export function SessionTimelineView({ timeline }: { timeline: SessionTimeline }) {
   if (timeline.events.length === 0) {
     return (
-      <Empty title="No conversation events available">
-        This session has no usable Jobs execution history.
+      <Empty title="No conversation yet">
+        Genesys has not returned an execution history for this session.
       </Empty>
     );
   }
 
   return (
     <div className="conversation-pane">
-      <div className="conversation-status" aria-label="Conversation evidence summary">
-        <div>
-          <span className="status-label">Conversation source</span>
-          <strong>Execution trace</strong>
-        </div>
-        <div>
-          <span className="status-label">Turn associations</span>
-          <strong>Trace native</strong>
-        </div>
-        <div>
-          <span className="status-label">AVA tools placed</span>
-          <strong>
-            {timeline.hasTrace ? `${timeline.placedTools}/${timeline.avaTools}` : 'Not available'}
-          </strong>
-        </div>
-        <div className="evidence-state">
-          <Pill
-            tone={
-              timeline.truncated || timeline.unplacedTools.length > 0
-                ? 'warn'
-                : timeline.hasTrace
-                  ? 'good'
-                  : 'neutral'
-            }
-          >
-            {timeline.truncated
-              ? 'Partial trace'
-              : timeline.unplacedTools.length > 0
-                ? 'Some tools unlinked'
-                : timeline.hasTrace
-                  ? 'Evidence aligned'
-                  : 'Transcript only'}
-          </Pill>
-        </div>
-      </div>
-
       {timeline.truncated ? (
         <div className="timeline-notice is-warning">
           <strong>The execution trace is partial.</strong>
-          Linked tools are shown where the trace proves they occurred; missing activity remains
+          Tool calls are shown where the trace proves they occurred; missing activity remains
           unknown.
         </div>
       ) : null}
       <div className="conversation-stream">
         {timeline.events.map((event) =>
           event.kind === 'tool' ? (
-            <ToolEvent
-              key={event.id}
-              call={event.call}
-              turnLabel={event.turnLabel}
-              association={event.association}
-            />
+            <ToolEvent key={event.id} call={event.call} placement="conversation" />
           ) : (
             <MessageEvent key={event.id} event={event} />
           ),
@@ -172,17 +104,17 @@ export function SessionTimelineView({ timeline }: { timeline: SessionTimeline })
         <details className="timeline-appendix">
           <summary>
             <span>
-              <strong>Unlinked AVA tool calls</strong>
+              <strong>AVA tool calls not linked to a message</strong>
               <small>
-                The trace proves these calls happened, but not enough evidence exists to assign them
-                to a specific AVA conversation turn.
+                The trace proves these calls happened, but not which customer message triggered
+                them.
               </small>
             </span>
             <Pill tone="warn">{timeline.unplacedTools.length}</Pill>
           </summary>
           <div className="appendix-body">
             {timeline.unplacedTools.map((call) => (
-              <ToolEvent key={`unplaced:${call.ordinal}`} call={call} unplaced />
+              <ToolEvent key={`unplaced:${call.ordinal}`} call={call} placement="unplaced" />
             ))}
           </div>
         </details>
@@ -192,7 +124,7 @@ export function SessionTimelineView({ timeline }: { timeline: SessionTimeline })
         <details className="timeline-appendix">
           <summary>
             <span>
-              <strong>Flow-level actions</strong>
+              <strong>Flow actions</strong>
               <small>
                 Authored in the surrounding Architect flow, not selected by the AVA model.
               </small>
@@ -201,7 +133,7 @@ export function SessionTimelineView({ timeline }: { timeline: SessionTimeline })
           </summary>
           <div className="appendix-body">
             {timeline.flowTools.map((call) => (
-              <ToolEvent key={`flow:${call.ordinal}`} call={call} unplaced />
+              <ToolEvent key={`flow:${call.ordinal}`} call={call} placement="flow" />
             ))}
           </div>
         </details>

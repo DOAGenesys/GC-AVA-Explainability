@@ -1,11 +1,15 @@
 import { notFound } from 'next/navigation';
+import { AutoRefresh } from '@/components/auto-refresh';
+import { LocalTime } from '@/components/local-time';
 import { PageHeader } from '@/components/page-header';
 import { SessionTimelineView } from '@/components/session-timeline';
+import { SessionTools } from '@/components/session-tools';
 import { TechnicalAssets } from '@/components/technical-assets';
 import { TraceSummary, TraceTimeline } from '@/components/trace';
 import { TurnEvidenceView } from '@/components/turn-evidence';
-import { Card, Pill, formatDateTime, outcomeTone } from '@/components/ui';
+import { Card, Pill, outcomeTone } from '@/components/ui';
 import { buildSessionTimeline } from '@/lib/session-timeline';
+import { summarizeSessionTools, toolCallsFromTrace, toolCallsFromTurns } from '@/lib/session-tools';
 import { describeSessionEnd, type TurnSession } from '@/lib/turn-evidence';
 import { getExecution, getSessionDetail } from '@/server/db';
 import { findTurnSessionByConversation, getTurnSession } from '@/server/turns/store';
@@ -54,6 +58,7 @@ function IdentifierRow({
 /** A session known only from the turn sweep: no stored analytics row and no captured execution. */
 function TurnOnlySession({ session }: { session: TurnSession }) {
   const end = describeSessionEnd(session);
+  const tools = summarizeSessionTools(toolCallsFromTurns(session));
   return (
     <>
       <PageHeader
@@ -90,8 +95,12 @@ function TurnOnlySession({ session }: { session: TurnSession }) {
           </div>
           <div className="session-fact">
             <span>Started</span>
-            <strong>{formatDateTime(session.firstTurnAt)}</strong>
-            <small>Last turn {formatDateTime(session.lastTurnAt)}</small>
+            <strong>
+              <LocalTime value={session.firstTurnAt} />
+            </strong>
+            <small>
+              Last turn <LocalTime value={session.lastTurnAt} />
+            </small>
           </div>
           <div className="session-fact">
             <span>AVA</span>
@@ -109,6 +118,8 @@ function TurnOnlySession({ session }: { session: TurnSession }) {
             </small>
           </div>
         </section>
+
+        {tools.length > 0 ? <SessionTools tools={tools} source="reporting turns" /> : null}
 
         <Card
           title="Conversation"
@@ -153,6 +164,9 @@ export default async function SessionPage({ params }: { params: Promise<{ sessio
   const trace = execution?.parsedTrace ?? null;
   const timeline = buildSessionTimeline(trace);
   const turnConversation = trace ? null : turnSession;
+  const tools = summarizeSessionTools(
+    trace ? toolCallsFromTrace(trace) : turnSession ? toolCallsFromTurns(turnSession) : [],
+  );
 
   return (
     <>
@@ -163,6 +177,7 @@ export default async function SessionPage({ params }: { params: Promise<{ sessio
         description={
           <IdentifierRow sessionId={session.sessionId} conversationId={session.conversationId} />
         }
+        action={trace ? undefined : <AutoRefresh renderedAt={new Date().toISOString()} />}
       />
 
       <div className="stack">
@@ -203,8 +218,12 @@ export default async function SessionPage({ params }: { params: Promise<{ sessio
           </div>
           <div className="session-fact">
             <span>Started</span>
-            <strong>{formatDateTime(session.dateCreated)}</strong>
-            <small>Completed {formatDateTime(session.dateCompleted)}</small>
+            <strong>
+              <LocalTime value={session.dateCreated} />
+            </strong>
+            <small>
+              Completed <LocalTime value={session.dateCompleted} />
+            </small>
           </div>
           <div className="session-fact">
             <span>{turnSession?.agentName ? 'AVA' : 'Channel'}</span>
@@ -229,10 +248,17 @@ export default async function SessionPage({ params }: { params: Promise<{ sessio
                 ? `${trace.toolCalls.length} tool calls`
                 : turnSession
                   ? `${turnSession.toolCallCount} tool calls`
-                  : 'Transcript fidelity'}
+                  : 'No tool detail yet'}
             </small>
           </div>
         </section>
+
+        {tools.length > 0 ? (
+          <SessionTools
+            tools={tools}
+            source={trace ? 'the execution history' : 'reporting turns'}
+          />
+        ) : null}
 
         {turnConversation ? (
           <Card

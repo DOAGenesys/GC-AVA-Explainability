@@ -20,6 +20,13 @@ const config: NextConfig = {
       ],
     },
   ],
+  // Live capture and tools now live on Sessions; the health pages were retired.
+  redirects: async () => [
+    { source: '/live', destination: '/sessions', permanent: false },
+    { source: '/tools', destination: '/sessions', permanent: false },
+    { source: '/coverage', destination: '/', permanent: false },
+    { source: '/budget', destination: '/', permanent: false },
+  ],
 };
 
 export default config;

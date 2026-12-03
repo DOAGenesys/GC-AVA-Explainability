@@ -1,19 +1,10 @@
-import Link from 'next/link';
-import { DataTable } from '@/components/data-table';
+import { AutoRefresh } from '@/components/auto-refresh';
+import { CapturePanel } from '@/components/capture-panel';
 import { PageHeader } from '@/components/page-header';
-import { SessionsRefreshControl } from '@/components/sessions-refresh-control';
+import { SessionsTable, type SessionListItem } from '@/components/sessions-table';
 import { TechnicalAssets } from '@/components/technical-assets';
-import {
-  Card,
-  Empty,
-  Pill,
-  ShortId,
-  formatDateTime,
-  outcomeTone,
-  retrievalTone,
-} from '@/components/ui';
 import { mergeTurnSessions } from '@/lib/turn-evidence';
-import { listSessions } from '@/server/db';
+import { listAvaFlowOptions, listSessions } from '@/server/db';
 import { listTurnSessions } from '@/server/turns/store';
 
 export const dynamic = 'force-dynamic';
@@ -22,36 +13,66 @@ const WINDOW_DAYS = 7;
 const SESSION_LIMIT = 300;
 
 export default async function SessionsPage() {
-  const [stored, turnSessions] = await Promise.all([
-    listSessions(WINDOW_DAYS, SESSION_LIMIT),
+  // Capture does not depend on these reads: a pasted flow ID still works when the archive or the
+  // turn store cannot be reached, and the page says which part is missing.
+  const [stored, turnSessions, flowOptions] = await Promise.all([
+    listSessions(WINDOW_DAYS, SESSION_LIMIT).catch(() => null),
     listTurnSessions(WINDOW_DAYS, SESSION_LIMIT),
+    listAvaFlowOptions().catch(() => []),
   ]);
-  const sessions = mergeTurnSessions(
-    stored,
+  const sessions: SessionListItem[] = mergeTurnSessions(
+    stored ?? [],
     turnSessions.state === 'ready' ? turnSessions.data : [],
     SESSION_LIMIT,
-  );
+  ).map((session) => ({
+    sessionId: session.sessionId,
+    executionId: session.executionId,
+    flowName: session.flowName,
+    dateCreated: session.dateCreated,
+    botResult: session.botResult,
+    botResultCategory: session.botResultCategory,
+    turnCount: session.turnCount,
+    toolCallCount: session.toolCallCount,
+    toolFailureCount: session.toolFailureCount,
+    retrievalStatus: session.retrievalStatus,
+    turnEvidence: session.turnEvidence,
+  }));
 
   return (
     <>
       <PageHeader
         title="Sessions"
-        description={`AVA sessions from the last ${WINDOW_DAYS} days, newest first. Open one to see its conversation, tool calls and outcome.`}
-        action={<SessionsRefreshControl />}
+        description="Capture AVA flows live, then open any session to see its conversation, tool calls and outcome."
+        action={<AutoRefresh renderedAt={new Date().toISOString()} />}
       />
 
       <div className="stack">
         <TechnicalAssets
-          summary="Event-captured sessions start with a flow notification and inherit the retrieval outcome for that execution ID. Turn-metadata sessions come from the bot flow's reporting turns, which record every AVA session whether or not it reached the flow's exit."
+          summary="The signed-in Genesys user opens a notification channel and subscribes to the selected flows. Each event's pre-signed history link is downloaded server-side, and only events without a usable link go to the bulk Jobs API. Sessions that never reach their flow's exit come from bot flow reporting turns."
           assets={[
             {
-              name: 'Flow-instance event',
-              role: 'Identifies the execution, flow and conversation that belong together, and carries a pre-signed link to the full history.',
-              reference: 'v2.flows.instances.flow.{id} · executionHistoryUri',
+              name: 'Genesys OAuth',
+              role: 'Authorization Code with PKCE supplies a user-context token, so division and API permissions match the signed-in Genesys user.',
+              reference: 'OAuth 2.0 Authorization Code + PKCE',
+            },
+            {
+              name: 'Notifications channel',
+              role: 'One API request creates a temporary channel and returns the WebSocket address used for the live stream.',
+              reference: 'POST /api/v2/notifications/channels',
+            },
+            {
+              name: 'Flow-instance topic',
+              role: 'One concrete subscription per selected flow identifies the execution, flow and conversation that belong together; wildcards are not supported.',
+              reference: 'v2.flows.instances.flow.{id}',
+            },
+            {
+              name: 'Event history link',
+              role: 'Each event carries a pre-signed link to its full trace. The browser never shows or copies it; the server fetches it only from the signed-in region’s download host and checks the execution and flow IDs inside.',
+              reference: 'executionHistoryUri · executionHistoryUriTtl',
             },
             {
               name: 'Jobs fallback',
-              role: 'Only when the event link is missing or unusable: up to 10 execution IDs share one asynchronous request, and polling returns a result for each.',
+              role: 'Executions whose link is missing, expired or unusable are submitted together, up to 10 per asynchronous job, which is polled until it returns a download link per execution.',
               reference: 'POST /api/v2/flows/instances/jobs · GET …/jobs/{jobId}',
             },
             {
@@ -62,6 +83,15 @@ export default async function SessionsPage() {
           ]}
         />
 
+        <CapturePanel flowOptions={flowOptions} />
+
+        {stored === null ? (
+          <div className="timeline-notice is-warning">
+            <strong>Stored sessions cannot be loaded right now.</strong>
+            Live capture still works; sessions it archives appear here once the database is
+            reachable again.
+          </div>
+        ) : null}
         {turnSessions.state === 'unavailable' ? (
           <div className="timeline-notice is-warning">
             <strong>Some sessions are missing.</strong>
@@ -70,68 +100,7 @@ export default async function SessionsPage() {
           </div>
         ) : null}
 
-        <Card title={`${sessions.length.toLocaleString()} sessions`}>
-          {sessions.length > 0 ? (
-            <DataTable label="AVA sessions">
-              <table>
-                <thead>
-                  <tr>
-                    <th scope="col">Session</th>
-                    <th scope="col">Started</th>
-                    <th scope="col">Outcome</th>
-                    <th scope="col" className="num">
-                      Turns
-                    </th>
-                    <th scope="col" className="num">
-                      Tool calls
-                    </th>
-                    <th scope="col">Evidence</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sessions.map((session) => (
-                    <tr key={session.sessionId}>
-                      <td>
-                        <Link className="session-link" href={`/sessions/${session.sessionId}`}>
-                          <strong>{session.flowName ?? 'AVA session'}</strong>
-                          <ShortId id={session.sessionId} />
-                        </Link>
-                      </td>
-                      <td>{formatDateTime(session.dateCreated)}</td>
-                      <td>
-                        <Pill tone={outcomeTone(session.botResultCategory)}>
-                          {session.botResult ?? 'Unknown'}
-                        </Pill>
-                      </td>
-                      <td className="num">{session.turnCount}</td>
-                      <td className="num">{session.toolCallCount || '—'}</td>
-                      <td>
-                        {session.retrievalStatus === 'ARCHIVED' ? (
-                          <Pill tone="good">Full trace</Pill>
-                        ) : session.turnEvidence ? (
-                          <Pill tone="info">Turn metadata</Pill>
-                        ) : session.retrievalStatus === 'NO_HISTORY' ? (
-                          <Pill tone="warn">No history</Pill>
-                        ) : session.retrievalStatus ? (
-                          <Pill tone={retrievalTone(session.retrievalStatus)}>Analytics only</Pill>
-                        ) : (
-                          <Pill tone="neutral">Pending</Pill>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </DataTable>
-          ) : (
-            <Empty title="No sessions yet">
-              <span>
-                <Link href="/live">Start a live capture</Link> and complete one of its flows. The
-                session appears here as soon as its trace is archived.
-              </span>
-            </Empty>
-          )}
-        </Card>
+        <SessionsTable sessions={sessions} />
       </div>
     </>
   );

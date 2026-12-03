@@ -67,17 +67,6 @@ export interface TurnSession extends TurnSessionSummary {
   updatedAt: string | null;
 }
 
-export interface SweepFlowStatus {
-  flowId: string;
-  flowName: string | null;
-  lastRunAt: string | null;
-  watermark: string | null;
-  lastRunComplete: boolean;
-  lastRunTurns: number;
-  lastRunSessions: number;
-  lastError: string | null;
-}
-
 export const TOOL_SUCCESS_STATUS = 'Success';
 
 type Loose = Record<string, unknown>;
@@ -208,21 +197,6 @@ export function toTurnSession(item: Loose): TurnSession | null {
   };
 }
 
-export function toSweepFlowStatus(item: Loose): SweepFlowStatus | null {
-  const flowId = str(item.flowId);
-  if (!flowId) return null;
-  return {
-    flowId,
-    flowName: str(item.flowName),
-    lastRunAt: str(item.lastRunAt),
-    watermark: str(item.watermark),
-    lastRunComplete: item.lastRunComplete === true,
-    lastRunTurns: count(item.lastRunTurns),
-    lastRunSessions: count(item.lastRunSessions),
-    lastError: str(item.lastError),
-  };
-}
-
 export function isToolFailure(call: TurnToolCall): boolean {
   return call.status != null && call.status !== TOOL_SUCCESS_STATUS;
 }
@@ -235,42 +209,6 @@ export function describeSessionEnd(
   return session.endReason ? `${session.endType} · ${session.endReason}` : session.endType;
 }
 
-export interface SweepSummary {
-  sessions: number;
-  turns: number;
-  withoutTrace: number;
-  toolCalls: number;
-  toolFailures: number;
-  flows: number;
-  flowsWithIssues: number;
-  lastRunAt: string | null;
-}
-
-/** Coverage totals for the sweep, given which conversations already have a full trace. */
-export function summarizeSweep(
-  sessions: TurnSessionSummary[],
-  flows: SweepFlowStatus[],
-  archivedConversationIds: ReadonlySet<string>,
-): SweepSummary {
-  const lastRunAt = flows.reduce<string | null>(
-    (latest, flow) =>
-      flow.lastRunAt && (!latest || flow.lastRunAt > latest) ? flow.lastRunAt : latest,
-    null,
-  );
-  return {
-    sessions: sessions.length,
-    turns: sessions.reduce((sum, session) => sum + session.turnCount, 0),
-    withoutTrace: sessions.filter(
-      (session) => !session.conversationId || !archivedConversationIds.has(session.conversationId),
-    ).length,
-    toolCalls: sessions.reduce((sum, session) => sum + session.toolCallCount, 0),
-    toolFailures: sessions.reduce((sum, session) => sum + session.toolFailureCount, 0),
-    flows: flows.length,
-    flowsWithIssues: flows.filter((flow) => flow.lastError || !flow.lastRunComplete).length,
-    lastRunAt,
-  };
-}
-
 export interface SessionListRow {
   sessionId: string;
   flowId: string;
@@ -280,8 +218,10 @@ export interface SessionListRow {
   botResultCategory: string | null;
   dateCreated: string | null;
   turnCount: number;
+  executionId: string | null;
   retrievalStatus: string | null;
   toolCallCount: number;
+  toolFailureCount: number;
   source: 'analytics' | 'capture' | 'turns';
   turnEvidence: boolean;
 }
@@ -315,6 +255,7 @@ export function mergeTurnSessions<T extends Omit<SessionListRow, 'turnEvidence'>
       turnEvidence: true,
       turnCount: Math.max(row.turnCount, evidence.turnCount),
       toolCallCount: Math.max(row.toolCallCount, evidence.toolCallCount),
+      toolFailureCount: Math.max(row.toolFailureCount, evidence.toolFailureCount),
     };
   });
 
@@ -329,8 +270,10 @@ export function mergeTurnSessions<T extends Omit<SessionListRow, 'turnEvidence'>
       botResultCategory: null,
       dateCreated: session.firstTurnAt,
       turnCount: session.turnCount,
+      executionId: null,
       retrievalStatus: null,
       toolCallCount: session.toolCallCount,
+      toolFailureCount: session.toolFailureCount,
       source: 'turns',
       turnEvidence: true,
     });

@@ -112,27 +112,9 @@ export function ShortId({ id, href }: { id: string | null; href?: string }) {
   );
 }
 
-export function formatDateTime(value: string | null): string {
-  if (!value) return '—';
-  const parsed = Date.parse(value);
-  if (!Number.isFinite(parsed)) return '—';
-  return new Date(parsed).toLocaleString(undefined, {
-    month: 'short',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
-
 export function formatMs(value: number | null | undefined): string {
   if (value == null) return '—';
   if (value < 1000) return `${value} ms`;
   if (value < 60_000) return `${(value / 1000).toFixed(1)} s`;
   return `${Math.floor(value / 60_000)}m ${Math.round((value % 60_000) / 1000)}s`;
-}
-
-export function formatPercent(value: number | null): string {
-  if (value == null) return '—';
-  return `${(value * 100).toFixed(1)}%`;
 }

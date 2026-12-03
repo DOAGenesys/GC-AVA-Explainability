@@ -272,15 +272,6 @@ h3 {
   flex: 1;
 }
 
-.nav-label {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.13em;
-  color: var(--gen-arctic);
-  opacity: 0.75;
-  margin: 14px 10px 6px;
-}
-
 .nav a {
   color: rgba(255, 255, 255, 0.82);
   padding: 9px 11px;
@@ -381,10 +372,6 @@ h3 {
 
 .grid-kpi {
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-}
-
-.grid-2 {
-  grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
 }
 
 .stack {
@@ -526,24 +513,6 @@ code,
   display: block;
   color: var(--ink);
   margin-bottom: 5px;
-}
-
-.callout {
-  border-radius: var(--radius);
-  padding: 15px 18px;
-  border: 1px solid var(--line-strong);
-  background: linear-gradient(135deg, rgba(177, 202, 218, 0.3) 0%, rgba(249, 248, 245, 0.9) 100%);
-  font-size: 13.5px;
-}
-
-.callout strong {
-  display: block;
-  margin-bottom: 4px;
-}
-
-.callout.alert {
-  border-color: rgba(255, 69, 26, 0.3);
-  background: rgba(255, 69, 26, 0.05);
 }
 
 /* ----------------------------------------------------------------- setup guidance */
@@ -702,41 +671,6 @@ code,
 
 /* ----------------------------------------------------------------- transcript */
 
-.transcript {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.bubble {
-  max-width: 74%;
-  padding: 9px 13px;
-  border-radius: var(--radius);
-  font-size: 13.5px;
-}
-
-.bubble.user {
-  align-self: flex-end;
-  background: var(--gen-navy);
-  color: var(--gen-white);
-  border-bottom-right-radius: 4px;
-}
-
-.bubble.bot {
-  align-self: flex-start;
-  background: var(--gen-nimbus-shade);
-  border: 1px solid var(--line);
-  border-bottom-left-radius: 4px;
-}
-
-.bubble-meta {
-  font-size: 10.5px;
-  opacity: 0.72;
-  margin-bottom: 3px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-}
-
 /* ----------------------------------------------------------------- login */
 
 .login-wrap {
@@ -832,28 +766,6 @@ code,
 .chart-wrap {
   width: 100%;
   height: 260px;
-}
-
-.legend {
-  display: flex;
-  gap: 16px;
-  flex-wrap: wrap;
-  font-size: 12.5px;
-  color: var(--ink-muted);
-  margin-top: 10px;
-}
-
-.legend span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.swatch {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-  display: inline-block;
 }
 
 @media (max-width: 900px) {

@@ -9,10 +9,8 @@ import {
 import { unmarshall } from '@aws-sdk/util-dynamodb';
 import { awsCredentialsProvider } from '@vercel/oidc-aws-credentials-provider';
 import {
-  toSweepFlowStatus,
   toTurnSession,
   toTurnSessionSummary,
-  type SweepFlowStatus,
   type TurnSession,
   type TurnSessionSummary,
 } from '@/lib/turn-evidence';
@@ -30,8 +28,9 @@ import { logger } from '@/server/logger';
 export type TurnStoreResult<T> =
   { state: 'ready'; data: T } | { state: 'not-configured' } | { state: 'unavailable' };
 
-const SWEEP_DAY = 'SWEEP';
 const DAY_MS = 86_400_000;
+/** The sweep writes hourly, so auto-refreshing pages can share one read for a minute. */
+const SESSION_LIST_TTL_MS = 60_000;
 
 interface TurnStoreConfig {
   tableName: string;
@@ -119,12 +118,22 @@ async function queryDay(
   return items;
 }
 
+let sessionListCache: {
+  key: string;
+  expiresAtMs: number;
+  result: TurnStoreResult<TurnSessionSummary[]>;
+} | null = null;
+
 /** Sessions whose first turn falls in the last `days` UTC days, newest first. */
-export function listTurnSessions(
+export async function listTurnSessions(
   days: number,
   limit: number,
 ): Promise<TurnStoreResult<TurnSessionSummary[]>> {
-  return withStore('listTurnSessions', async (db, { tableName }) => {
+  const key = `${days}|${limit}`;
+  if (sessionListCache?.key === key && sessionListCache.expiresAtMs > Date.now()) {
+    return sessionListCache.result;
+  }
+  const result = await withStore('listTurnSessions', async (db, { tableName }) => {
     const sessions: TurnSessionSummary[] = [];
     for (const day of utcDays(days)) {
       if (sessions.length >= limit) break;
@@ -136,6 +145,10 @@ export function listTurnSessions(
     }
     return sessions;
   });
+  if (result.state === 'ready') {
+    sessionListCache = { key, expiresAtMs: Date.now() + SESSION_LIST_TTL_MS, result };
+  }
+  return result;
 }
 
 export function getTurnSession(sessionId: string): Promise<TurnStoreResult<TurnSession | null>> {
@@ -167,15 +180,5 @@ export function findTurnSessionByConversation(
       new GetItemCommand({ TableName: tableName, Key: { pk: { S: `SESSION#${sessionId}` } } }),
     );
     return Item ? toTurnSession(unmarshall(Item)) : null;
-  });
-}
-
-/** Per-flow watermark and last-run counts written by the sweep. */
-export function listSweepStatus(): Promise<TurnStoreResult<SweepFlowStatus[]>> {
-  return withStore('listSweepStatus', async (db, { tableName }) => {
-    const items = await queryDay(db, tableName, SWEEP_DAY, 1000);
-    return items
-      .map(toSweepFlowStatus)
-      .filter((status): status is SweepFlowStatus => status !== null);
   });
 }

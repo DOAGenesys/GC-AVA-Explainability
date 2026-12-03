@@ -1,24 +1,16 @@
 import type { AvaConversationTurn, ParsedTrace, ToolCall } from '@/server/genesys/ava';
 
-export type ToolAssociation = 'trace-native';
-
 export type SessionTimelineEvent =
   | {
       id: string;
       kind: 'customer' | 'ava';
       text: string;
       at: string | null;
-      turnLabel: number;
-      action: null;
-      actionResult: null;
-      source: 'trace';
     }
   | {
       id: string;
       kind: 'tool';
       call: ToolCall;
-      turnLabel: number;
-      association: ToolAssociation;
     };
 
 export interface SessionTimeline {
@@ -36,21 +28,15 @@ export interface SessionTimeline {
 function appendTraceTurn(
   events: SessionTimelineEvent[],
   turn: AvaConversationTurn,
-  index: number,
   toolByOrdinal: Map<number, ToolCall>,
   placed: Set<number>,
 ): void {
-  const turnLabel = index + 1;
   if (turn.customerText) {
     events.push({
       id: `trace:${turn.ordinal}:customer`,
       kind: 'customer',
       text: turn.customerText,
       at: turn.customerAt,
-      turnLabel,
-      action: null,
-      actionResult: null,
-      source: 'trace',
     });
   }
 
@@ -58,13 +44,7 @@ function appendTraceTurn(
     const call = toolByOrdinal.get(ordinal);
     if (!call) continue;
     placed.add(call.ordinal);
-    events.push({
-      id: `trace:${turn.ordinal}:tool:${call.ordinal}`,
-      kind: 'tool',
-      call,
-      turnLabel,
-      association: 'trace-native',
-    });
+    events.push({ id: `trace:${turn.ordinal}:tool:${call.ordinal}`, kind: 'tool', call });
   }
 
   if (turn.avaText) {
@@ -73,15 +53,11 @@ function appendTraceTurn(
       kind: 'ava',
       text: turn.avaText,
       at: turn.avaAt,
-      turnLabel,
-      action: null,
-      actionResult: null,
-      source: 'trace',
     });
   }
 }
 
-/** Build the conversation and tool timeline exclusively from Jobs execution history. */
+/** Build the conversation and tool timeline exclusively from the execution history. */
 export function buildSessionTimeline(trace: ParsedTrace | null): SessionTimeline {
   const events: SessionTimelineEvent[] = [];
   const toolByOrdinal = new Map(trace?.toolCalls.map((call) => [call.ordinal, call]) ?? []);
@@ -89,9 +65,9 @@ export function buildSessionTimeline(trace: ParsedTrace | null): SessionTimeline
   const flowTools = trace?.toolCalls.filter((call) => call.source === 'flow') ?? [];
   const placed = new Set<number>();
 
-  trace?.avaTurns.forEach((turn, index) => {
-    appendTraceTurn(events, turn, index, toolByOrdinal, placed);
-  });
+  for (const turn of trace?.avaTurns ?? []) {
+    appendTraceTurn(events, turn, toolByOrdinal, placed);
+  }
 
   return {
     events,
