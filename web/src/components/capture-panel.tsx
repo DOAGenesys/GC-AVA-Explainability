@@ -68,6 +68,16 @@ function clockLabel(value: string, withMilliseconds = false): string {
   }).format(new Date(value));
 }
 
+function untilLabel(value: string): string {
+  const date = new Date(value);
+  const sameDay = date.toDateString() === new Date().toDateString();
+  return new Intl.DateTimeFormat(undefined, {
+    ...(sameDay ? {} : { month: 'short', day: 'numeric' }),
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
+
 function shortId(value: string): string {
   return `${value.slice(0, 8)}…${value.slice(-5)}`;
 }
@@ -116,7 +126,7 @@ export function CapturePanel({ flowOptions }: { flowOptions: FlowOption[] }) {
   }
 
   const scope = listening
-    ? `Listening to ${plural(capture.activeFlowCount, 'flow')} until ${clockLabel(capture.expires!)}. New sessions appear below within seconds, on any page.`
+    ? `Listening to ${plural(capture.activeFlowCount, 'flow')} until ${untilLabel(capture.expires!)}, on any page. A conversation appears below within seconds of its flow ending; Genesys sends nothing while it is still in progress.`
     : capture.flows.length > 0
       ? `${plural(capture.flows.length, 'flow')} selected.`
       : 'Pick the AVA flows to watch. Every execution that completes while capture runs is archived with its full trace.';
