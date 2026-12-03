@@ -1,6 +1,6 @@
 output "integration_id" {
   description = "Genesys Cloud integration instance id."
-  value       = genesyscloud_integration.ava_explainability.id
+  value       = genesyscloud_integration.ava_observability.id
 }
 
 output "partner_event_source_name" {

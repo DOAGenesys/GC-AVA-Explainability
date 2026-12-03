@@ -2,7 +2,7 @@
   "name": "gc-ava-observability",
   "version": "0.1.0",
   "private": true,
-  "description": "Event-driven AVA explainability and observability for Genesys Cloud with measured Jobs API efficiency.",
+  "description": "Event-driven AVA observability for Genesys Cloud with measured Jobs API efficiency.",
   "type": "module",
   "engines": {
     "node": "22.x || 24.x"

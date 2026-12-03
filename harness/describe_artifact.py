@@ -126,7 +126,7 @@ def main() -> int:
             print(f"    {length:>5}  {prefix}")
 
     # ---------------------------------------------------- architecture section 2 check
-    print("\n  === Can the section 2 explainability model be reconstructed? ===")
+    print("\n  === Can the section 2 observability model be reconstructed? ===")
     all_shapes = list(shapes.keys())
     present, absent = [], []
     for label, pattern in REQUIRED_EVIDENCE.items():

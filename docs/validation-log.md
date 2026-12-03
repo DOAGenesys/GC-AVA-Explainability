@@ -32,7 +32,7 @@ loss figure is therefore withdrawn as a general claim. Reconciliation remains wo
 `harness/reconcile.py` is what established both the wrong answer and the right one - but it is a
 safety net again, not the primary integrity mechanism.
 
-**3. An execution that never reaches the flow's own exit produces no explainability data at all.**
+**3. An execution that never reaches the flow's own exit produces no observability data at all.**
 A bot session closed by a user disconnect while the bot was still waiting for input leaves *no*
 execution history: absent from `/api/v2/flows/instances/query`, and the Jobs API answers 404 for
 the id. No history means no notification, so the pipeline never sees it. Measured on two different
@@ -708,10 +708,10 @@ returns. And this is the first captured Data Action error, which is what moved g
 
 It also demonstrates the value of the artifact over the transcript: from the conversation this
 looked like an AVA that changes the subject, and from the artifact it is a tool 404 followed by an
-unhandled internal error. That is precisely the explainability gap this architecture exists to
+unhandled internal error. That is precisely the observability gap this architecture exists to
 close.
 
-**No explainability artifact could be obtained for it, and that is a consequence, not a separate
+**No observability artifact could be obtained for it, and that is a consequence, not a separate
 failure.** Because the flow never reaches its own exit, the sessions ended in a forced disconnect,
 and by finding 3 those executions produce no history and no event. `/flows/instances/query` reports
 `total: 0` for this flow id, 15 minutes after the last run and repeatedly since. So this flow
@@ -723,7 +723,7 @@ mid-question, and it too produced no history and no event, while that flow's ind
 count stayed at 5. Same flow, same org, different ending, opposite result. That is what identifies
 the ending - not the flow, and not EventBridge - as the cause.
 
-Getting explainability data out of this scenario needs either an AVA that runs to a flow exit, or
+Getting observability data out of this scenario needs either an AVA that runs to a flow exit, or
 data the AVA can actually resolve. It is a good candidate for Deliverable C rather than a blocker
 here.
 
@@ -797,7 +797,7 @@ window the AVA stated matches the simulator output exactly - checked by executin
    engineer slots"), which the slot tool's instructions forbid twice, and the escort refusal dropped
    the site contact's first name that every other message carried.
 
-### The flow itself cannot produce explainability data
+### The flow itself cannot produce observability data
 
 `DO - AVA` is a single sequence: `Wait for Input` -> `Call Agentic Virtual Agent` -> back to
 `Wait for Input`. There is no exit action on any of the AVA's Success, Failure or Timeout paths. So
@@ -831,7 +831,7 @@ relate to flows, bots or agentic virtual agents.
 | `v2.flows.instances.flow.{id}` | `executionId`, `endpoint`, flow id/type/version, inline `execution[]` of 8 impoverished fields, `executionItemsTruncated`; **never** a signed URI | **the retrieval trigger.** The only topic naming an execution retrievably |
 | `v2.detail.events.conversation.{id}.flow.end` | 24 conversation-level fields incl. `conversationId`, `sessionId`, `flowId`, `exitReason`, `disconnectType`; no `executionId`, no `endpoint` | reconciliation trigger only; delivered 6 of the 30 events seen |
 | `v2.detail.events.conversation.{id}.flow.start` / `.flow.outcome` | flow lifecycle | lifecycle only |
-| `v2.analytics.flow.{id}.metrics` / `.aggregates`, `v2.flows.outcomes.{id}`, `v2.flows.{id}` | 107 conversation-metric fields; no tool, turn or guardrail detail | aggregate reporting, not explainability |
+| `v2.analytics.flow.{id}.metrics` / `.aggregates`, `v2.flows.outcomes.{id}`, `v2.flows.{id}` | 107 conversation-metric fields; no tool, turn or guardrail detail | aggregate reporting, not session-level observability |
 | `v2.bot.conversation.{id}.conversations.summaries` | bot summaries | not AVA internals |
 
 **No agentic or AVA-specific topic exists.** Of 242 topics, none carries tool calls, guardrail

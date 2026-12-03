@@ -1,6 +1,6 @@
 # AVA Observability
 
-An event-driven explainability workspace for Genesys Cloud Agentic Virtual Agents.
+An event-driven observability workspace for Genesys Cloud Agentic Virtual Agents.
 
 The application watches completed flow executions in real time, extracts the exact execution
 pointer from each notification, downloads the full execution history through the pre-signed link

@@ -18,7 +18,7 @@ const roboto = Roboto({
 export const metadata: Metadata = {
   title: 'AVA Observability | Genesys Cloud',
   description:
-    'Explainability and observability for Genesys Cloud Agentic Virtual Agents: session outcomes, turn transcripts, and full execution traces with tool-level detail.',
+    'Observability for Genesys Cloud Agentic Virtual Agents: session outcomes, conversations, and full execution traces with tool-level detail.',
   robots: { index: false, follow: false },
   // Served from /images/ so the middleware session gate does not intercept it.
   icons: { icon: [{ url: '/images/brand/genesys-logomark.svg', type: 'image/svg+xml' }] },

@@ -73,7 +73,7 @@ identity beyond an opaque `objectId`, and no knowledge or guardrail structure.
 
 Consequences:
 
-- The inline event cannot support AVA explainability under any circumstance, truncated or not.
+- The inline event cannot support AVA observability under any circumstance, truncated or not.
   `executionItemsTruncated` is not the limiting factor - the item schema itself is.
 - Downloading `executionHistoryUri` is **mandatory**, not an optimisation. There is no
   degraded mode that skips the download.

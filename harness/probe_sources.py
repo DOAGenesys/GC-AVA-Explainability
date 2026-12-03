@@ -62,7 +62,7 @@ def main() -> int:
         print(f"  --- {family}")
         for topic in sorted(by_family[family], key=lambda t: t["id"]):
             schema = json.dumps(topic.get("schema") or {})
-            # Flag the fields that would make a topic useful for AVA explainability.
+            # Flag the fields that would make a topic useful for AVA observability.
             signals = [
                 s
                 for s in ("tool", "guardrail", "knowledge", "dataAction", "executionHistoryUri", "turn")

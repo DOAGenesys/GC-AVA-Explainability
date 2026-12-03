@@ -12,7 +12,7 @@ So this reports directionally:
   DIFFERENT- present in both, different values. Informational unless it is an AVA field,
              since timestamps and ids legitimately vary between retrievals.
 
-Findings are also classified by whether they touch AVA explainability, because a missing
+Findings are also classified by whether they touch AVA observability, because a missing
 `selfUri` is noise and a missing tool output is a blocker.
 
 Usage:
@@ -30,7 +30,7 @@ from typing import Any
 
 import gcapi
 
-# Paths matching this are the ones the explainability product depends on. A difference here
+# Paths matching this are the ones the observability product depends on. A difference here
 # is a finding; a difference anywhere else is usually retrieval metadata.
 AVA_SIGNIFICANT = re.compile(
     r"tool|action|dataaction|knowledge|guardrail|bot|agent|intent|slot|input|output|request"

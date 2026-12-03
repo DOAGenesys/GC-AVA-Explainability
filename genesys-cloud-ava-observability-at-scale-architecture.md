@@ -1,4 +1,4 @@
-# Genesys Cloud AVA Explainability at Scale
+# Genesys Cloud AVA Observability at Scale
 
 **Status:** Proposed target architecture, with explicit validation gates before production sign-off  
 **Scope:** Large-scale external collection and analysis of Genesys Cloud Agentic Virtual Agent (AVA) historical execution data from Architect flows  
@@ -89,7 +89,7 @@ However, before removing Jobs from the normal ingestion path, several points mus
 
 ---
 
-## 2. What data is required for AVA explainability
+## 2. What data is required for AVA observability
 
 The external analytics system should aim to preserve enough information to reconstruct, at minimum:
 
@@ -139,7 +139,7 @@ Genesys exposes four execution-data levels:
 3. Verbose Notes
 4. All
 
-For low-level AVA explainability, **All** is the required target because Genesys describes it as the level used to troubleshoot action input and output values.
+For low-level AVA observability, **All** is the required target because Genesys describes it as the level used to troubleshoot action input and output values.
 
 Flow-specific overrides are preferable to globally increasing every Architect flow if only selected flows require deep observability.
 
@@ -474,7 +474,7 @@ Store unchanged:
 
 Never discard the raw source after normalization. It allows reprocessing when Genesys adds new AVA fields or the parser improves.
 
-### Silver - normalized explainability model
+### Silver - normalized observability model
 
 Recommended entities:
 
@@ -639,7 +639,7 @@ C = Job with bot-related expansion, if supported in current OpenAPI
 D = Job with Data Action-related expansion, if supported in current OpenAPI
 ```
 
-**Pass condition:** A contains all fields required for AVA explainability that are present in the richest supported Jobs result.
+**Pass condition:** A contains all fields required for AVA observability that are present in the richest supported Jobs result.
 
 **Architecture impact:** This is the most important check after Validation 1 because a direct URI may point to the base history while the Jobs API may apply enrichments.
 
@@ -768,7 +768,7 @@ Create a validation matrix covering at least:
 | Voice bot flow | required AVA details preserved |
 | Digital bot flow | required AVA details preserved |
 
-**Pass condition:** The external normalized model can reconstruct every use case required by the explainability product.
+**Pass condition:** The external normalized model can reconstruct every use case required by the observability product.
 
 ---
 
@@ -872,7 +872,7 @@ The strongest architecture currently indicated by the available schemas is:
 
 > **Use `v2.flows.instances.flow.{id}` through Amazon EventBridge as the zero-poll, organization-wide notification source. Persist every notification durably, immediately download the signed `executionHistoryUri` into immutable external storage, and use bulk Flow Instance Jobs only for recovery/backfill. Use targeted `/flows/instances/query` only as a last-resort forensic mechanism.**
 
-This architecture minimizes Genesys Platform API control-plane usage while retaining a resilient recovery mechanism and an immutable external dataset suitable for high-volume AVA explainability analytics.
+This architecture minimizes Genesys Platform API control-plane usage while retaining a resilient recovery mechanism and an immutable external dataset suitable for high-volume AVA observability analytics.
 
 However, it should not be considered production-proven until the validation gates in Section 11 are completed, especially:
 

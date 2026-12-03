@@ -55,7 +55,7 @@ export default async function LoginPage({
           width={200}
           height={37}
         />
-        <span className="page-eyebrow">AVA explainability</span>
+        <span className="page-eyebrow">AVA observability</span>
         <h1 id="login-intro-title">
           Every answer.
           <br />

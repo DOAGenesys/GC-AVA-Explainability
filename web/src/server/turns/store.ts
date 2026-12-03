@@ -59,7 +59,7 @@ function getClient(config: TurnStoreConfig): DynamoDBClient {
     region: config.region,
     credentials: awsCredentialsProvider({
       roleArn: config.roleArn,
-      roleSessionName: 'gc-ava-explainability-web',
+      roleSessionName: 'gc-ava-observability-web',
       clientConfig: { region: config.region },
     }),
   });

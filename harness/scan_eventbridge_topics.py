@@ -1,7 +1,7 @@
 """Inventory every notification topic EventBridge can deliver, and what its event schema carries.
 
 Answers one question: could an EventBridge-only pipeline (no API calls back to Genesys) capture
-AVA explainability content - turns, prompts, tool calls with inputs and outputs, guardrails,
+AVA observability content - turns, prompts, tool calls with inputs and outputs, guardrails,
 knowledge? It walks each topic's published JSON schema and reports the field paths that match
 AVA-relevant terms.
 

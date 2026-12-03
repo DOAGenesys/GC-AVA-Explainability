@@ -149,7 +149,7 @@ def _download(uri: str) -> dict[str, Any]:
     opener = urllib.request.build_opener(_Tracer)
     # No Authorization header on purpose: this establishes whether the signature alone is
     # sufficient, which validation 6 asks and the architecture assumes.
-    request = urllib.request.Request(uri, headers={"User-Agent": f"ava-explainability/{COLLECTOR_VERSION}"})
+    request = urllib.request.Request(uri, headers={"User-Agent": f"ava-observability/{COLLECTOR_VERSION}"})
 
     started = time.monotonic()
     probe: dict[str, Any] = {

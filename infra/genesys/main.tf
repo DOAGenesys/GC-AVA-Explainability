@@ -15,7 +15,7 @@ provider "genesyscloud" {}
 # Creating this integration causes Genesys Cloud to create a partner event source in the
 # target AWS account roughly five minutes after it becomes ENABLED. The AWS stack cannot
 # be applied until that source exists, which is why this is a separate root module.
-resource "genesyscloud_integration" "ava_explainability" {
+resource "genesyscloud_integration" "ava_observability" {
   integration_type = "amazon-eventbridge-source"
   intended_state   = var.intended_state
 
@@ -32,9 +32,14 @@ resource "genesyscloud_integration" "ava_explainability" {
     advanced = jsonencode({})
 
     notes = join(" | ", [
-      "AVA explainability at scale - execution history collection",
+      "AVA observability at scale - execution history collection",
       "AWS ${var.aws_account_id} / ${var.aws_region}",
       "Managed by Terraform: infra/genesys",
     ])
   }
+}
+
+moved {
+  from = genesyscloud_integration.ava_explainability
+  to   = genesyscloud_integration.ava_observability
 }

@@ -1,4 +1,4 @@
-"""Report the deployed state of the AVA explainability AWS stack, as metadata only.
+"""Report the deployed state of the AVA observability AWS stack, as metadata only.
 
 Prints resource names, states, counts and environment variable *names*. Never prints secret
 values, environment variable values, or object contents. Run through the aws skill wrapper:

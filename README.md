@@ -1,6 +1,6 @@
-# GC AVA Explainability
+# GC AVA Observability
 
-Explainability and observability for Genesys Cloud Agentic Virtual Agents: understanding not just
+Observability for Genesys Cloud Agentic Virtual Agents: understanding not just
 what an AVA concluded, but what it tried, what came back, and why it went the way it did.
 
 The repository contains two things — a **product**, and the **evidence** that shaped it.
@@ -9,13 +9,13 @@ The repository contains two things — a **product**, and the **evidence** that 
 |---|---|
 | **[`web/`](web/README.md)** | **The application.** A Next.js workspace that captures selected AVA flow executions in real time and retrieves full traces through the pre-signed link each event carries, with the batched Jobs API as fallback. |
 | [`docs/validation-log.md`](docs/validation-log.md) | The measurement record. Every claim the application relies on, with the probe that established it. |
-| [`genesys-cloud-ava-explainability-at-scale-architecture.md`](genesys-cloud-ava-explainability-at-scale-architecture.md) | The original event-driven architecture, and where reality diverged from it. |
+| [`genesys-cloud-ava-observability-at-scale-architecture.md`](genesys-cloud-ava-observability-at-scale-architecture.md) | The original event-driven architecture, and where reality diverged from it. |
 | `collector/`, `infra/` | The always-on AWS backend: an EventBridge → SQS → Lambda collector that archives execution history through the event's own link (Jobs as fallback), and an hourly Reporting Turns sweep that persists every AVA session, which the web app reads through Vercel OIDC. |
 | `harness/` | Python probes used to measure the platform ([`harness/README.md`](harness/README.md)). |
 
 ## Architecture at a glance
 
-[![AVA Explainability technical architecture: Genesys Cloud pushes flow-execution events through an EventBridge partner bus, SQS and a collector Lambda that retrieves full execution history via the Jobs API into S3 and a DynamoDB manifest; an hourly sweep Lambda stores Reporting Turns tool usage in DynamoDB; the Next.js web app on Vercel reads both through Vercel OIDC and also captures live via Notifications WebSocket and on-demand Jobs.](docs/images/AVA%20Explainability%20Technical%20Architecture.png)](docs/images/AVA%20Explainability%20Technical%20Architecture.png)
+[![AVA Observability technical architecture: Genesys Cloud pushes flow-execution events through an EventBridge partner bus, SQS and a collector Lambda that retrieves full execution history via the Jobs API into S3 and a DynamoDB manifest; an hourly sweep Lambda stores Reporting Turns tool usage in DynamoDB; the Next.js web app on Vercel reads both through Vercel OIDC and also captures live via Notifications WebSocket and on-demand Jobs.](docs/images/AVA%20Observability%20Technical%20Architecture.png)](docs/images/AVA%20Observability%20Technical%20Architecture.png)
 
 Two complementary paths. The **real-time path** turns each `v2.flows.instances.flow.{id}` event
 into a download of the full execution history, including tool inputs and outputs, through the

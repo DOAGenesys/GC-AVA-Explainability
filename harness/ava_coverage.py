@@ -13,7 +13,7 @@ Scans every downloaded execution-history artifact and answers two questions:
 
 The headline number is the tool-output one. Data Action responses arrive as a JSON string in
 `dataAction.successOutput`, so the 1,000-character JSON limit is what decides whether the
-Genesys record alone is sufficient for explainability, or whether Section 10's tool-boundary
+Genesys record alone is sufficient for observability, or whether Section 10's tool-boundary
 telemetry becomes mandatory.
 
 Structure and measurement only. No conversation content is printed or written.
@@ -102,7 +102,7 @@ def analyse(data: dict) -> dict:
         # Deliberately strict. A flow variable merely *named* something with "timeout" in it is
         # not a timed-out tool call, and an empty failureOutputs array is not an error. Loose
         # matching here produced false "observed" verdicts on the two scenarios that matter most
-        # for error-path explainability, which is worse than reporting them as not observed.
+        # for error-path observability, which is worse than reporting them as not observed.
         if lower in ("timeout", "timedout", "istimeout") and value is True:
             findings["signals"].add("toolTimeout")
         if key == "errorOutputs" and value:

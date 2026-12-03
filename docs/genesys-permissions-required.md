@@ -22,7 +22,7 @@ A client-credentials OAuth client gets its permissions from the **roles assigned
 client**, not from a user. So:
 
 1. **Admin** > **People and Permissions** > **Roles / Permissions**.
-2. Either create a role, e.g. `AVA Explainability Collector`, or extend an existing
+2. Either create a role, e.g. `AVA Observability Collector`, or extend an existing
    API/integration role. A purpose-named role is preferable - it makes the blast radius
    auditable in a shared org.
 3. Tick the permissions in the tables below.

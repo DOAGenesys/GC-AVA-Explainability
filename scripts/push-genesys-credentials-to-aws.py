@@ -76,7 +76,7 @@ def store_parameter(parameter_name: str, parameter_value: str) -> None:
     # Standard tier only: free, where Advanced bills per parameter per month.
     stored = client.put_parameter(
         Name=parameter_name,
-        Description="Genesys Cloud OAuth client credentials for the AVA explainability collectors",
+        Description="Genesys Cloud OAuth client credentials for the AVA observability collectors",
         Value=parameter_value,
         Type="SecureString",
         Tier="Standard",

@@ -59,7 +59,7 @@ roughly 80% of bot-flow execution histories with no loss of fidelity.
 
 **Validation 2 - expand vocabulary: partial.** The supported values are `bots` and
 `dataActions`, read from the live OpenAPI definition. Both are directly relevant to AVA
-explainability. Note they are plural: `bot` and `dataAction` would both be rejected, which is
+observability. Note they are plural: `bot` and `dataAction` would both be rejected, which is
 why the harness reads the vocabulary at runtime rather than carrying a list.
 
 ---
