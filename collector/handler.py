@@ -9,17 +9,18 @@ For every notification this writes Bronze artifacts and one manifest row:
     bronze/history-jobs/   the bytes retrieved through the Jobs API, unmodified
     bronze/probe/          how the retrieval behaved
 
-**Retrieval is Jobs-first, because the notification does not carry content.** Across every event
-observed in this org, `executionHistoryUri` was populated 0 times out of 30, and no notification
-topic in the platform's catalogue carries AVA turn or tool detail - see the source inventory in
-docs/validation-log.md. So the event's role is to name an execution; the Jobs API is what fetches
-it. The direct-URI path below is retained and preferred when a URI does appear, since it costs no
-API budget at all, but it is not the expected case.
+**Retrieval is link-first.** Since the "Add Download URI to Execution History Event" release, the
+notification carries `executionHistoryUri`, a pre-signed link to the full execution history with
+`executionHistoryUriTtl` (3600 s observed). The link serves the same document the Jobs API does,
+byte for byte, from the regional download host, without a redirect and without an Authorization
+header, so an execution retrieved this way costs no Platform API call at all. The link is only
+used when it points at this region's download host, has not expired, and the document it returns
+names the same execution; anything else falls back to Jobs in the same invocation.
 
-Records are handled in two phases rather than one-at-a-time, which is the whole point: a job
+The Jobs fallback is why records are handled in two phases rather than one at a time: a job
 accepts 10 execution ids for 2 API calls, so an SQS batch of 10 costs 0.2 API calls per execution
 instead of the 2 that one job per execution costs. Phase one parses, archives envelopes and claims
-manifest rows; phase two retrieves everything still outstanding in as few jobs as possible.
+manifest rows; phase two retrieves everything the links did not cover in as few jobs as possible.
 
 The probe artifact exists because retrieval is the only way to answer validation gates 4, 5 and 6
 empirically. Capturing status, headers, redirect chain and timing on every retrieval turns normal
@@ -59,6 +60,12 @@ DOWNLOAD_TIMEOUT = float(os.environ.get("DOWNLOAD_TIMEOUT_SECONDS", "20"))
 # and an execution would sit in DOWNLOAD_PENDING forever with nothing ever promoting it into
 # the Jobs recovery population. Reconciliation depends on that distinction.
 MAX_RECEIVE_COUNT = int(os.environ.get("MAX_RECEIVE_COUNT", "5"))
+
+# api.mypurecloud.de serves its signed history downloads from api-downloads.mypurecloud.de. Links
+# for any other host are not fetched, so a malformed event cannot point this function elsewhere.
+DOWNLOAD_HOST = "api-downloads." + jobs.API_HOST.removeprefix("api.")
+# The TTL counts from publication, not receipt, and the download itself takes time.
+LINK_EXPIRY_MARGIN = timedelta(seconds=60)
 
 # Retries are the queue's job, not the SDK's; a hung download here just burns Lambda time
 # that the signed URI may not have.
@@ -128,11 +135,15 @@ def _download(uri: str) -> dict[str, Any]:
 
     class _Tracer(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
+            to_host = urllib.parse.urlparse(newurl).netloc
             redirects.append({
                 "status": str(code),
                 "from_host": urllib.parse.urlparse(req.full_url).netloc,
-                "to_host": urllib.parse.urlparse(newurl).netloc,
+                "to_host": to_host,
             })
+            # None makes urllib raise the 3xx as an HTTPError, which routes the item to Jobs.
+            if to_host != DOWNLOAD_HOST:
+                return None
             return super().redirect_request(req, fp, code, msg, headers, newurl)
 
     opener = urllib.request.build_opener(_Tracer)
@@ -200,11 +211,35 @@ def _download(uri: str) -> dict[str, Any]:
         parsed = json.loads(raw)
         probe["jsonTopLevelKeys"] = sorted(parsed.keys()) if isinstance(parsed, dict) else None
         probe["jsonIsArray"] = isinstance(parsed, list)
+        flow = parsed.get("flow") if isinstance(parsed, dict) else None
+        probe["documentExecutionId"] = flow.get("executionId") if isinstance(flow, dict) else None
     except (json.JSONDecodeError, UnicodeDecodeError):
         probe["jsonTopLevelKeys"] = None
+        probe["documentExecutionId"] = None
         probe["parseNote"] = "body is not JSON"
 
     return {"probe": probe, "bytes": raw}
+
+
+def _direct_link_problem(item: dict[str, Any], now: datetime) -> str | None:
+    """Why the event's link must not be fetched, or None when it is usable."""
+    try:
+        parsed = urllib.parse.urlsplit(item["uri"])
+        port = parsed.port
+    except ValueError:
+        return "link is not a valid URL"
+    if parsed.scheme != "https" or parsed.username or parsed.password or port:
+        return "link is not a plain https URL"
+    if parsed.hostname != DOWNLOAD_HOST:
+        return "link host is not this region's download host"
+    if item["expiry"] is not None and now >= item["expiry"] - LINK_EXPIRY_MARGIN:
+        return "link expired before retrieval"
+    return None
+
+
+def _names_execution(probe: dict[str, Any], execution_id: str) -> bool:
+    document_id = probe.get("documentExecutionId")
+    return isinstance(document_id, str) and document_id.lower() == execution_id.lower()
 
 
 # --------------------------------------------------------------------------- manifest
@@ -408,6 +443,9 @@ def _archive_direct(item: dict[str, Any]) -> None:
     _put_json(probe_key, probe)
 
     raw = result["bytes"]
+    if raw is not None and not _names_execution(probe, execution_id):
+        probe["error"] = "history document names a different execution"
+        raw = None
     if raw is None:
         # A dead signed URI is not data loss: the execution stays inside Genesys's retention
         # window and the Jobs API can still fetch it. Since this collector now retrieves through
@@ -594,11 +632,17 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             LOG.exception("permanent failure preparing message %s", record.get("messageId"))
             failures.append({"itemIdentifier": record["messageId"]})
 
-    # The signed URI costs no API budget, so it is tried first whenever one is present - which,
-    # on all evidence from this org, is never.
+    # The signed URI costs no API budget, so it is tried first whenever one is present.
     needs_jobs: list[dict[str, Any]] = []
     for item in outstanding:
-        if not item["uri"]:
+        if not isinstance(item["uri"], str) or not item["uri"]:
+            needs_jobs.append(item)
+            continue
+        problem = _direct_link_problem(item, datetime.now(timezone.utc))
+        if problem:
+            _set_status(item["orgId"], item["executionId"], "RECOVERY_REQUIRED",
+                        recoveryReason=f"direct link not used: {problem}")
+            LOG.warning("direct link not used for %s: %s", item["executionId"], problem)
             needs_jobs.append(item)
             continue
         try:
